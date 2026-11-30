@@ -1,0 +1,150 @@
+# Every neomantle feature in one file. The images, sounds and place files next to this config are
+# tiny placeholders so the example validates; replace them with real files before deploying.
+#
+#   neomantle plan examples/full --environment staging
+
+# Where credentials come from. Optional: without it NEOMANTLE_API_KEY and ROBLOSECURITY are used.
+auth:
+  apiKeyEnv: PUBLISH_KEY
+  cookieEnv: ROBLOSECURITY
+
+# Who owns the experience and who pays for anything that costs Robux.
+owner: { group: 1234567 }
+payments: owner
+
+# The state file is kept next to this config as full-example.neomantle-state.yml. For a shared
+# S3-compatible bucket use:
+#   state: { remote: { region: auto, bucket: my-states, key: full-example, endpoint: "https://<account>.r2.cloudflarestorage.com" } }
+state: { localKey: full-example }
+
+environments:
+  - label: staging
+    branches: [dev, "dev/*"]
+    targetNamePrefix: environmentLabel      # "[STAGING] Sky Arena"
+    targetAccess: private
+    targetOverrides:                        # merged over `target.experience` for this environment
+      configuration:
+        paidAccess: disabled
+      places:
+        start:
+          versionType: saved                # save without publishing
+      secrets:
+        MATCHMAKER_TOKEN: { env: STAGING_MATCHMAKER_TOKEN }
+      restartServers:
+        when: never
+
+  - label: production
+    branches: [main, "release/*"]
+    tagCommit: true                         # tag the commit with <place>-v<version> after a publish
+    targetAccess: public
+
+  - label: preview                          # no branches: only with --environment preview
+    targetNamePrefix: { custom: "[PREVIEW] " }
+    targetAccess: friends
+
+target:
+  experience:
+    configuration:
+      genre: fighting
+      playableDevices: [computer, phone, tablet, console, vr]
+      playability: private                  # public | private | friends
+      paidAccess: disabled                  # disabled | { price: <robux> }
+      privateServers: { price: 100 }        # disabled | free | { price: <robux> }
+      enableStudioAccessToApis: true
+      allowThirdPartySales: false
+      allowThirdPartyTeleports: false
+      avatarType: r15                       # r6 | r15 | playerChoice
+      avatarAnimationType: playerChoice     # standard | playerChoice
+      avatarCollisionType: outerBox         # outerBox | innerBox
+      avatarScaleConstraints:
+        height: { min: 0.9, max: 1.05 }
+        width: { min: 0.7, max: 1 }
+        head: { min: 0.95, max: 1 }
+        bodyType: { min: 0, max: 1 }
+        proportions: { min: 0, max: 1 }
+      avatarAssetOverrides:
+        face: 7699174
+        tshirt: 7699175
+
+    places:
+      start:                                # the experience's root place; required
+        file: build/game.rbxlx
+        versionType: published              # published | saved
+        configuration:
+          name: Sky Arena
+          description: |-
+            Fight for the floating islands!
+
+            New this season: gliders.
+          maxPlayerCount: 24
+          allowCopying: false
+          serverFill: robloxOptimized       # robloxOptimized | maximum | { reservedSlots: <n> }
+      arena:
+        file: build/arena.rbxlx
+        configuration:
+          name: Sky Arena (Match)
+          description: Where matches are played
+          maxPlayerCount: 12
+          serverFill: { reservedSlots: 2 }
+
+    icon: marketing/icon.png
+    thumbnails:
+      - marketing/thumb1.png
+      - { file: marketing/thumb2.png, altText: "Two players duelling on a floating island" }
+
+    socialLinks:                            # one link per site
+      - { title: Join our Discord, url: "https://discord.gg/example" }
+      - { title: Follow us, url: "https://x.com/example" }
+      - { title: Our group, url: "https://www.roblox.com/communities/1234567/example" }
+
+    products:
+      gems100:
+        name: 100 Gems
+        description: A handful of gems
+        price: 99
+        icon: marketing/gems.png
+
+    passes:
+      vip:
+        name: VIP
+        description: Double gems and a golden glider
+        price: 499
+        icon: marketing/vip.png
+      founder:                              # no price: the pass is off sale
+        name: Founder                       # no description: not managed, left as it is
+
+    badges:
+      welcome:
+        name: Welcome
+        description: Joined Sky Arena for the first time
+        icon: marketing/badge.png
+        enabled: true
+
+    assets:
+      - assets/*                            # every asset file in the folder (must match one)
+      - { file: marketing/logo.png, name: logo, alias: true }   # rbxgameasset://Images/logo
+
+    spatialVoice:
+      enabled: true
+
+    notifications:
+      invite:
+        name: Invite
+        content: "{displayName} invited you to play {experienceName}"
+
+    configs:                                # creator configs, read with ConfigService
+      mode: managed                         # managed | exclusive | seed
+      strategy: immediate                   # immediate | gradualRollout
+      file: config/live.json
+      entries:                              # inline entries win over the file
+        matchLength: 240
+        motd: Welcome to season 3
+
+    secrets:                                # read with HttpService:GetSecret
+      MATCHMAKER_TOKEN: { env: MATCHMAKER_TOKEN, domain: "*.example.com" }
+      ANALYTICS_KEY: { domain: analytics.example.com }   # value from $ANALYTICS_KEY
+
+    restartServers:                         # after a deploy
+      when: placeFileChanged                # never | placeFileChanged | always
+      bleedOffMinutes: 5
+      closeAllVersions: false

@@ -1,0 +1,27 @@
+# The smallest useful neomantle project: one experience with one place.
+#
+#   neomantle deploy examples/getting-started --environment staging --create-experience
+#
+# --create-experience is for the first deploy only: it lets neomantle create the experience.
+# To manage an experience that already exists, adopt it with `neomantle import` instead.
+# Without --environment, the environment is picked by matching the current git branch against
+# `branches`. Everything that is not written here (genre, devices, icon, ...) is left exactly as
+# it is on Roblox.
+
+environments:
+  - label: staging
+    branches: [dev, "dev/*"]
+    targetNamePrefix: environmentLabel   # "[STAGING] My Game"
+    targetAccess: private
+  - label: production
+    branches: [main]
+    targetAccess: public
+
+target:
+  experience:
+    places:
+      start:
+        file: game.rbxlx
+        configuration:
+          name: My Game
+          description: Made with neomantle

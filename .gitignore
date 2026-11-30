@@ -1,0 +1,7 @@
+/target
+**/*.rs.bk
+.env
+.env.*
+*.neomantle-state.yml
+.neomantle-state.yml
+.neomantle-state.lock

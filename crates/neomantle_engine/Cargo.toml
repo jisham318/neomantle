@@ -1,0 +1,31 @@
+[package]
+name = "neomantle_engine"
+description = "Plan/apply engine and state storage for neomantle"
+version.workspace = true
+edition.workspace = true
+# `std::fs::File::try_lock` (the state lock) needs 1.89; the workspace minimum is older.
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+neomantle_core.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+hex.workspace = true
+log.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+tempfile.workspace = true
+pretty_assertions.workspace = true
+tokio.workspace = true
+wiremock.workspace = true

@@ -1,0 +1,31 @@
+[package]
+name = "neomantle_roblox"
+description = "Roblox resource providers for neomantle (Open Cloud first, cookie fallback)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+neomantle_api.workspace = true
+neomantle_config.workspace = true
+neomantle_core.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+crypto_box.workspace = true
+tempfile.workspace = true
+pretty_assertions.workspace = true
+tokio.workspace = true
+wiremock.workspace = true

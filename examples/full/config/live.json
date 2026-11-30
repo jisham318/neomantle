@@ -1,0 +1,5 @@
+{
+  "economy": { "startingGems": 50, "dailyReward": 10 },
+  "matchLength": 300,
+  "featureFlags": { "newLobby": false }
+}

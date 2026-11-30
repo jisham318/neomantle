@@ -1,0 +1,37 @@
+[package]
+name = "neomantle"
+description = "Open Cloud-first infrastructure-as-code for Roblox experiences"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "neomantle"
+path = "src/main.rs"
+
+[dependencies]
+neomantle_api.workspace = true
+neomantle_core.workspace = true
+neomantle_config.workspace = true
+neomantle_engine.workspace = true
+neomantle_roblox.workspace = true
+anstream = "1"
+anyhow.workspace = true
+async-trait.workspace = true
+clap.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+# The fake Roblox of tests/lifecycle.rs opens the sealed secrets it is sent.
+base64.workspace = true
+crypto_box.workspace = true
+pretty_assertions.workspace = true
+tempfile.workspace = true
+wiremock.workspace = true

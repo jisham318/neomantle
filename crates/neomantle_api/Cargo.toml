@@ -1,0 +1,30 @@
+[package]
+name = "neomantle_api"
+description = "Roblox Open Cloud + legacy web API client used by neomantle"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+base64.workspace = true
+bytes.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+reqwest.workspace = true
+crypto_box.workspace = true
+
+# Reads the local Roblox Studio login (Windows Credential Manager / registry, macOS cookie
+# storage). The `cli` default feature pulls in clap 2 and env_logger, which we do not need.
+rbx_cookie = { version = "0.1.5", default-features = false }
+
+[dev-dependencies]
+tempfile.workspace = true
+wiremock.workspace = true
+pretty_assertions.workspace = true
