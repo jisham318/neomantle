@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use neomantle_core::ResourceState;
@@ -17,6 +17,15 @@ const LOCK_FILE_SUFFIX: &str = ".neomantle-state.lock";
 /// Renaming over a file that a virus scanner or editor has open fails transiently on Windows.
 const RENAME_ATTEMPTS: u32 = 6;
 const RENAME_RETRY_DELAY: Duration = Duration::from_millis(40);
+
+/// How long a busy lock has to stay busy before it is reported as held by another run.
+///
+/// On Unix a child process started by any thread (`git`, for one) holds a copy of every open
+/// file, the lock file included, from `fork` until its `exec`. A lock this process released in
+/// that instant still looks taken for a moment. A real second run holds the lock far longer than
+/// this, so it is still refused practically at once. Windows handles are not inherited that way.
+const LOCK_BUSY_GRACE: Duration = Duration::from_millis(if cfg!(unix) { 250 } else { 0 });
+const LOCK_BUSY_RETRY_DELAY: Duration = Duration::from_millis(10);
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -49,12 +58,22 @@ fn acquire_lock(path: &Path) -> Result<File, StateError> {
         .truncate(false)
         .open(path)
         .map_err(|e| io_error("cannot open the state lock", path, e))?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(StateError::Locked {
-            path: path.display().to_string(),
-        }),
-        Err(TryLockError::Error(error)) => Err(io_error("cannot lock the state lock", path, error)),
+    let deadline = Instant::now() + LOCK_BUSY_GRACE;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(LOCK_BUSY_RETRY_DELAY);
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err(StateError::Locked {
+                    path: path.display().to_string(),
+                })
+            }
+            Err(TryLockError::Error(error)) => {
+                return Err(io_error("cannot lock the state lock", path, error))
+            }
+        }
     }
 }
 

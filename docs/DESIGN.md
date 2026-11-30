@@ -532,9 +532,10 @@ environments:
 - A failed checkpoint save stops the run. At the end the save is retried; if it still fails the
   complete state is written to `.neomantle-state.recovery.yml` and the command fails naming it.
 - Local runs hold an OS advisory lock on `.neomantle-state.lock` for the life of the command; a
-  second run on the same state file fails immediately. The lock is never taken over, and the file
-  may stay on disk between runs. S3 has no lock: two runs for the same environment are not
-  detected.
+  second run on the same state file fails immediately (on Unix after a quarter-second grace,
+  because a child process being started briefly holds a copy of a lock that was just released).
+  The lock is never taken over, and the file may stay on disk between runs. S3 has no lock: two
+  runs for the same environment are not detected.
 - A newer `version` than the binary understands is an error telling the user to upgrade.
 - Resources are stored sorted by id so diffs of a committed state file are stable.
 
