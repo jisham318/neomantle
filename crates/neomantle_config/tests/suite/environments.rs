@@ -398,6 +398,7 @@ fn overrides_merge_mappings_per_key() {
             name: "Test Gems".to_owned(),
             description: Some("Shiny".to_owned()),
             price: 1,
+            managed_pricing: None,
             icon: None,
         }
     );

@@ -95,6 +95,7 @@ fn schema_mentions_the_new_keys() {
         "placeFileChanged",
         "targetOverrides",
         "localKey",
+        "managedPricing",
     ] {
         assert!(
             text.contains(&format!("\"{key}\"")),

@@ -772,6 +772,12 @@ pub struct ProductConfig {
     /// Price in Robux.
     pub price: u32,
 
+    /// Whether Roblox's managed pricing (regional pricing and price optimization) is enabled.
+    /// When left out this is not managed: Roblox keeps its default on create and its current
+    /// setting on update.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_pricing: Option<bool>,
+
     /// Path of the icon image.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
@@ -793,6 +799,12 @@ pub struct PassConfig {
     /// pass off sale on Roblox (as Mantle does); it does not mean "leave the price alone".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price: Option<u32>,
+
+    /// Whether Roblox's managed pricing (regional pricing and price optimization) is enabled.
+    /// When left out this is not managed: Roblox keeps its default on create and its current
+    /// setting on update.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_pricing: Option<bool>,
 
     /// Path of the icon image.
     #[serde(default, skip_serializing_if = "Option::is_none")]

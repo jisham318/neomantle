@@ -814,6 +814,193 @@ async fn product_discover_and_read() {
     assert_eq!(read.outputs, json!({ "productId": 5, "iconAssetId": 61 }));
 }
 
+#[tokio::test]
+async fn managed_pricing_is_sent_on_create_update_and_projected_on_discover_read() {
+    let h = Harness::new(Creds::Key).await;
+    h.on_json(
+        "POST",
+        &passes_path(),
+        json!({ "gamePassId": 3, "name": "VIP", "isForSale": true, "isManagedPricingEnabled": true }),
+    )
+    .await;
+    h.on_json(
+        "POST",
+        &products_path(),
+        json!({ "productId": 5, "name": "Gems", "isForSale": true, "isManagedPricingEnabled": true }),
+    )
+    .await;
+    h.on(
+        "PATCH",
+        &format!("{}/3", passes_path()),
+        ResponseTemplate::new(204),
+    )
+    .await;
+    h.on(
+        "PATCH",
+        &format!("{}/5", products_path()),
+        ResponseTemplate::new(204),
+    )
+    .await;
+    h.on_json(
+        "GET",
+        &format!("{}/creator", passes_path()),
+        json!({ "gamePasses": [
+            { "gamePassId": 3, "name": "VIP", "description": "", "isForSale": true,
+              "priceInformation": { "defaultPriceInRobux": 499 }, "isManagedPricingEnabled": false },
+        ]}),
+    )
+    .await;
+    h.on_json(
+        "GET",
+        &format!("{}/3/creator", passes_path()),
+        json!({ "gamePassId": 3, "name": "VIP", "description": "", "isForSale": true,
+                "priceInformation": { "defaultPriceInRobux": 499 }, "isManagedPricingEnabled": true }),
+    )
+    .await;
+    h.on_json(
+        "GET",
+        &format!("{}/creator", products_path()),
+        json!({ "developerProducts": [
+            { "productId": 5, "name": "Gems", "description": "", "isForSale": true,
+              "priceInformation": { "defaultPriceInRobux": 99 }, "isManagedPricingEnabled": false },
+        ]}),
+    )
+    .await;
+    h.on_json(
+        "GET",
+        &format!("{}/5/creator", products_path()),
+        json!({ "productId": 5, "name": "Gems", "description": "", "isForSale": true,
+                "priceInformation": { "defaultPriceInRobux": 99 }, "isManagedPricingEnabled": true }),
+    )
+    .await;
+
+    // Create sends `isManagedPricingEnabled` when declared.
+    let managed_pass = pass(json!({ "name": "VIP", "price": 499, "managedPricing": true }));
+    let managed_product = product(json!({ "name": "Gems", "price": 99, "managedPricing": true }));
+    h.provider
+        .create(&managed_pass, &deps())
+        .await
+        .expect("create pass");
+    h.provider
+        .create(&managed_product, &deps())
+        .await
+        .expect("create product");
+    assert_eq!(
+        part_value(
+            &h.request("POST", &passes_path()).await,
+            "isManagedPricingEnabled"
+        )
+        .as_deref(),
+        Some("true")
+    );
+    assert_eq!(
+        part_value(
+            &h.request("POST", &products_path()).await,
+            "isManagedPricingEnabled"
+        )
+        .as_deref(),
+        Some("true")
+    );
+
+    // Update from unmanaged state sends only `isManagedPricingEnabled`.
+    let pass_prev = state(
+        kinds::GAME_PASS,
+        "vip",
+        json!({ "name": "VIP", "price": 499 }),
+        json!({ "gamePassId": 3 }),
+    );
+    let prod_prev = state(
+        kinds::DEVELOPER_PRODUCT,
+        "gems100",
+        json!({ "name": "Gems", "price": 99 }),
+        json!({ "productId": 5 }),
+    );
+    h.provider
+        .update(&managed_pass, &pass_prev, &deps())
+        .await
+        .expect("update pass");
+    h.provider
+        .update(&managed_product, &prod_prev, &deps())
+        .await
+        .expect("update product");
+    assert_eq!(
+        part_names(&h.request("PATCH", "/game-passes/3").await),
+        vec!["isManagedPricingEnabled"]
+    );
+    assert_eq!(
+        part_names(&h.request("PATCH", "/developer-products/5").await),
+        vec!["isManagedPricingEnabled"]
+    );
+
+    // Discover reports `managedPricing` only when declared.
+    let found_managed = h
+        .provider
+        .discover(&managed_pass, &deps(), &hints(true))
+        .await
+        .expect("discover")
+        .expect("found");
+    assert_eq!(
+        found_managed.inputs,
+        json!({ "name": "VIP", "price": 499, "managedPricing": false })
+    );
+    let bare_pass = pass(json!({ "name": "VIP", "price": 499 }));
+    let found_bare = h
+        .provider
+        .discover(&bare_pass, &deps(), &hints(true))
+        .await
+        .expect("discover")
+        .expect("found");
+    assert_eq!(found_bare.inputs, bare_pass.inputs);
+
+    let found_managed_prod = h
+        .provider
+        .discover(&managed_product, &deps(), &hints(true))
+        .await
+        .expect("discover")
+        .expect("found");
+    assert_eq!(
+        found_managed_prod.inputs,
+        json!({ "name": "Gems", "price": 99, "managedPricing": false })
+    );
+    let bare_prod = product(json!({ "name": "Gems", "price": 99 }));
+    let found_bare_prod = h
+        .provider
+        .discover(&bare_prod, &deps(), &hints(true))
+        .await
+        .expect("discover")
+        .expect("found");
+    assert_eq!(found_bare_prod.inputs, bare_prod.inputs);
+
+    // Read reports `managedPricing` when saved inputs manage it.
+    let saved_pass = state(
+        kinds::GAME_PASS,
+        "vip",
+        managed_pass.inputs.clone(),
+        json!({ "gamePassId": 3 }),
+    );
+    let read_pass = h
+        .provider
+        .read(&saved_pass, &deps())
+        .await
+        .expect("read")
+        .expect("some");
+    assert_eq!(read_pass.inputs, managed_pass.inputs);
+
+    let saved_prod = state(
+        kinds::DEVELOPER_PRODUCT,
+        "gems100",
+        managed_product.inputs.clone(),
+        json!({ "productId": 5 }),
+    );
+    let read_prod = h
+        .provider
+        .read(&saved_prod, &deps())
+        .await
+        .expect("read")
+        .expect("some");
+    assert_eq!(read_prod.inputs, managed_product.inputs);
+}
+
 // ------------------------------------------------------------------------------------ badge
 
 const QUOTA_PATH: &str = "/badges/v1/universes/111/free-badges-quota";

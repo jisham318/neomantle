@@ -293,9 +293,9 @@ impl World {
             "updatedTimestamp": TIME,
             "priceInformation": {
                 "defaultPriceInRobux": pass.price,
-                "enabledFeatures": [],
+                "enabledFeatures": if pass.managed_pricing { vec!["RegionalPricing"] } else { Vec::new() },
             },
-            "isManagedPricingEnabled": false,
+            "isManagedPricingEnabled": pass.managed_pricing,
             "isTrialEnabled": false,
         })
     }
@@ -310,12 +310,12 @@ impl World {
             "isForSale": product.for_sale,
             "priceInformation": {
                 "defaultPriceInRobux": product.price,
-                "enabledFeatures": [],
+                "enabledFeatures": if product.managed_pricing { vec!["RegionalPricing"] } else { Vec::new() },
             },
             "isImmutable": false,
             "createdTimestamp": TIME,
             "updatedTimestamp": TIME,
-            "isManagedPricingEnabled": false,
+            "isManagedPricingEnabled": product.managed_pricing,
         })
     }
 
@@ -367,6 +367,9 @@ impl World {
         }
         if let Some(for_sale) = request.text("isForSale") {
             item.for_sale = parse_bool(&for_sale)?;
+        }
+        if let Some(managed_pricing) = request.text("isManagedPricingEnabled") {
+            item.managed_pricing = parse_bool(&managed_pricing)?;
         }
         if item.for_sale && item.price.is_none() {
             return Err(bad_request("An item on sale needs a price."));
@@ -926,6 +929,7 @@ pub(crate) fn route(world: &mut World, request: &Recorded) -> Outcome {
                 description: String::new(),
                 for_sale: false,
                 price: None,
+                managed_pricing: false,
                 icon_asset_id: None,
                 icon_sha256: None,
             };
@@ -993,6 +997,7 @@ pub(crate) fn route(world: &mut World, request: &Recorded) -> Outcome {
                 description: String::new(),
                 for_sale: false,
                 price: None,
+                managed_pricing: false,
                 icon_asset_id: None,
                 icon_sha256: None,
             };

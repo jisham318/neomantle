@@ -462,6 +462,9 @@ pub struct GamePassInputs {
     /// not "unmanaged"). Always written.
     #[serde(default)]
     pub price: Option<u32>,
+    /// Absent = not managed (left at Roblox's default on create, never sent on update).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_pricing: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_file_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -489,6 +492,9 @@ pub struct DeveloperProductInputs {
     pub description: Option<String>,
     /// Price in Robux.
     pub price: u32,
+    /// Absent = not managed (left at Roblox's default on create, never sent on update).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_pricing: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_file_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

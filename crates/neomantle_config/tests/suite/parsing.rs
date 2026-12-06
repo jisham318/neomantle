@@ -550,6 +550,7 @@ fn social_links_products_passes_badges_voice_notifications() {
             name: "100 Gems".to_owned(),
             description: Some("Shiny".to_owned()),
             price: 99,
+            managed_pricing: None,
             icon: Some("marketing/gems.png".to_owned()),
         }
     );
@@ -563,6 +564,7 @@ fn social_links_products_passes_badges_voice_notifications() {
             name: "VIP".to_owned(),
             description: Some("Very important".to_owned()),
             price: Some(499),
+            managed_pricing: None,
             icon: Some("marketing/vip.png".to_owned()),
         }
     );
@@ -573,6 +575,7 @@ fn social_links_products_passes_badges_voice_notifications() {
             name: "Founder".to_owned(),
             description: None,
             price: None,
+            managed_pricing: None,
             icon: None,
         }
     );

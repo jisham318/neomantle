@@ -23,6 +23,9 @@ use crate::RobloxProvider;
 /// Roblox's limit on developer product names.
 const PRODUCT_NAME_LIMIT: usize = 50;
 
+/// Optional inputs of passes and products: reported by `discover` and `read` only when managed.
+const OPTIONAL_KEYS: [&str; 2] = ["description", "managedPricing"];
+
 fn nonzero(id: Option<u64>) -> Option<u64> {
     id.filter(|id| *id != 0)
 }
@@ -38,7 +41,7 @@ fn game_pass_outputs(pass: &GamePass) -> Value {
 }
 
 /// A game pass as inputs, without the icon keys (Roblox cannot report the local file).
-/// `discover` and `read` drop the description again when it is not managed.
+/// `discover` and `read` drop optional settings again when they are not managed.
 fn game_pass_inputs(pass: &GamePass) -> Value {
     GamePassInputs {
         name: pass.name.clone(),
@@ -48,6 +51,7 @@ fn game_pass_inputs(pass: &GamePass) -> Value {
         } else {
             None
         },
+        managed_pricing: pass.is_managed_pricing_enabled,
         icon_file_path: None,
         icon_file_hash: None,
     }
@@ -72,6 +76,7 @@ pub(crate) async fn create_game_pass(
         description: Some(inputs.description.clone().unwrap_or_default()),
         is_for_sale: Some(inputs.price.is_some()),
         price: inputs.price.map(u64::from),
+        is_managed_pricing_enabled: inputs.managed_pricing,
         icon,
         ..GamePassWrite::default()
     };
@@ -127,6 +132,12 @@ pub(crate) async fn update_game_pass(
         write.is_for_sale = Some(inputs.price.is_some());
         write.price = inputs.price.map(u64::from);
         changed.push("price");
+    }
+    if let Some(managed_pricing) = inputs.managed_pricing {
+        if before.as_ref().and_then(|b| b.managed_pricing) != Some(managed_pricing) {
+            write.is_managed_pricing_enabled = Some(managed_pricing);
+            changed.push("managedPricing");
+        }
     }
     let icon_changed = icon_needs_upload(
         &inputs.icon_file_path,
@@ -231,7 +242,7 @@ pub(crate) async fn discover_game_pass(
         }
     };
     let mut inputs = game_pass_inputs(pass);
-    drop_undeclared(&mut inputs, &spec.inputs, &["description"]);
+    drop_undeclared(&mut inputs, &spec.inputs, &OPTIONAL_KEYS);
     put_icon_keys(
         &mut inputs,
         declared.icon_file_path.as_ref(),
@@ -262,7 +273,7 @@ pub(crate) async fn read_game_pass(
         .op(id, "reading the game pass")?;
     let saved = GamePassInputs::from_value(&state.inputs).ok();
     let mut inputs = game_pass_inputs(&pass);
-    drop_undeclared(&mut inputs, &state.inputs, &["description"]);
+    drop_undeclared(&mut inputs, &state.inputs, &OPTIONAL_KEYS);
     put_icon_keys(
         &mut inputs,
         saved.as_ref().and_then(|s| s.icon_file_path.as_ref()),
@@ -305,6 +316,7 @@ fn product_inputs(product: &DeveloperProduct) -> Value {
         name: product.name.clone(),
         description: Some(product.description.clone()),
         price: price.unwrap_or(0),
+        managed_pricing: product.is_managed_pricing_enabled,
         icon_file_path: None,
         icon_file_hash: None,
     }
@@ -344,8 +356,8 @@ pub(crate) async fn create_product(
         description: Some(inputs.description.clone().unwrap_or_default()),
         is_for_sale: Some(true),
         price: Some(u64::from(inputs.price)),
+        is_managed_pricing_enabled: inputs.managed_pricing,
         icon,
-        ..DeveloperProductWrite::default()
     };
     let product = provider
         .client
@@ -398,6 +410,12 @@ pub(crate) async fn update_product(
         write.is_for_sale = Some(true);
         write.price = Some(u64::from(inputs.price));
         changed.push("price");
+    }
+    if let Some(managed_pricing) = inputs.managed_pricing {
+        if before.as_ref().and_then(|b| b.managed_pricing) != Some(managed_pricing) {
+            write.is_managed_pricing_enabled = Some(managed_pricing);
+            changed.push("managedPricing");
+        }
     }
     let icon_changed = icon_needs_upload(
         &inputs.icon_file_path,
@@ -518,7 +536,7 @@ pub(crate) async fn discover_product(
         }
     };
     let mut inputs = product_inputs(product);
-    drop_undeclared(&mut inputs, &spec.inputs, &["description"]);
+    drop_undeclared(&mut inputs, &spec.inputs, &OPTIONAL_KEYS);
     put_icon_keys(
         &mut inputs,
         declared.icon_file_path.as_ref(),
@@ -549,7 +567,7 @@ pub(crate) async fn read_product(
         .op(id, "reading the developer product")?;
     let saved = DeveloperProductInputs::from_value(&state.inputs).ok();
     let mut inputs = product_inputs(&product);
-    drop_undeclared(&mut inputs, &state.inputs, &["description"]);
+    drop_undeclared(&mut inputs, &state.inputs, &OPTIONAL_KEYS);
     put_icon_keys(
         &mut inputs,
         saved.as_ref().and_then(|s| s.icon_file_path.as_ref()),

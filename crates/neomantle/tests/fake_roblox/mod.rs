@@ -235,6 +235,7 @@ pub struct Sellable {
     pub description: String,
     pub for_sale: bool,
     pub price: Option<u64>,
+    pub managed_pricing: bool,
     pub icon_asset_id: Option<u64>,
     /// SHA-256 of the icon that was uploaded last.
     pub icon_sha256: Option<String>,
