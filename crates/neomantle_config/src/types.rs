@@ -490,8 +490,10 @@ pub struct DeveloperProductInputs {
     /// Absent = not managed (created empty, never sent on update).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Price in Robux.
-    pub price: u32,
+    /// Price in Robux; `null` means off sale (a product without a price is taken off sale, it is
+    /// not "unmanaged"). Always written.
+    #[serde(default)]
+    pub price: Option<u32>,
     /// Absent = not managed (left at Roblox's default on create, never sent on update).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub managed_pricing: Option<bool>,

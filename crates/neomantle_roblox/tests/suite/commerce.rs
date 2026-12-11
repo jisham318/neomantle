@@ -648,6 +648,48 @@ async fn product_update_sends_only_what_changed() {
 }
 
 #[tokio::test]
+async fn product_create_and_update_support_off_sale() {
+    let h = Harness::new(Creds::Key).await;
+    h.on_json(
+        "POST",
+        &products_path(),
+        json!({ "productId": 5, "name": "100 Gems", "isForSale": false }),
+    )
+    .await;
+    let off_sale = product(json!({ "name": "100 Gems", "description": "Shiny", "price": null }));
+
+    let outputs = h.provider.create(&off_sale, &deps()).await.expect("create");
+    assert_eq!(outputs, json!({ "productId": 5 }));
+    let request = h.request("POST", &products_path()).await;
+    assert_eq!(
+        part_names(&request),
+        vec!["name", "description", "isForSale"]
+    );
+    assert_eq!(part_value(&request, "isForSale").as_deref(), Some("false"));
+
+    // Updating an on-sale product to `price: null` takes it off sale without sending a price.
+    h.on(
+        "PATCH",
+        &format!("{}/5", products_path()),
+        ResponseTemplate::new(204),
+    )
+    .await;
+    let prev = state(
+        kinds::DEVELOPER_PRODUCT,
+        "gems100",
+        json!({ "name": "100 Gems", "description": "Shiny", "price": 99 }),
+        json!({ "productId": 5 }),
+    );
+    h.provider
+        .update(&off_sale, &prev, &deps())
+        .await
+        .expect("update off sale");
+    let request = h.request("PATCH", "/developer-products/5").await;
+    assert_eq!(part_names(&request), vec!["isForSale"]);
+    assert_eq!(part_value(&request, "isForSale").as_deref(), Some("false"));
+}
+
+#[tokio::test]
 async fn product_icon_change_reads_the_new_asset_id() {
     let h = Harness::new(Creds::Key).await;
     let hash = h.file("gems.png", b"new gems icon");

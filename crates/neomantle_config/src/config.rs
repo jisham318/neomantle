@@ -769,8 +769,10 @@ pub struct ProductConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 
-    /// Price in Robux.
-    pub price: u32,
+    /// Price in Robux. A product without a `price` is off sale: leaving the price out takes the
+    /// product off sale on Roblox; it does not mean "leave the price alone".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<u32>,
 
     /// Whether Roblox's managed pricing (regional pricing and price optimization) is enabled.
     /// When left out this is not managed: Roblox keeps its default on create and its current

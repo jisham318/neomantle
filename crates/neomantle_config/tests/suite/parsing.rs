@@ -549,7 +549,7 @@ fn social_links_products_passes_badges_voice_notifications() {
         ProductConfig {
             name: "100 Gems".to_owned(),
             description: Some("Shiny".to_owned()),
-            price: 99,
+            price: Some(99),
             managed_pricing: None,
             icon: Some("marketing/gems.png".to_owned()),
         }
@@ -922,7 +922,7 @@ fn wrong_types_and_missing_required_keys_are_errors() {
         "    thumbnails: [5]\n",
         "    assets: [true]\n",
         "    thumbnails:\n      - { altText: no file }\n",
-        "    products:\n      a: { name: a }\n",
+        "    products:\n      a: { price: 10 }\n",
         "    badges:\n      a: { name: a }\n",
         "    notifications:\n      a: { name: a }\n",
         "    spatialVoice: {}\n",

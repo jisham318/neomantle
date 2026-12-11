@@ -580,7 +580,7 @@ fn game_pass_product_badge() {
         DeveloperProductInputs {
             name: "100 Gems".to_owned(),
             description: Some("Shiny".to_owned()),
-            price: 99,
+            price: Some(99),
             managed_pricing: Some(true),
             icon_file_path: None,
             icon_file_hash: None,
@@ -591,12 +591,12 @@ fn game_pass_product_badge() {
         DeveloperProductInputs {
             name: "100 Gems".to_owned(),
             description: None,
-            price: 99,
+            price: None,
             managed_pricing: None,
             icon_file_path: None,
             icon_file_hash: None,
         },
-        json!({ "name": "100 Gems", "price": 99 }),
+        json!({ "name": "100 Gems", "price": null }),
     );
     assert_wire(
         DeveloperProductOutputs {

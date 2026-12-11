@@ -303,30 +303,22 @@ fn product_outputs(product: &DeveloperProduct) -> Value {
     .to_value()
 }
 
-/// A developer product as inputs, without the icon keys. A product that is off sale has no
-/// price to report: `price` is `null`, which never equals a declared price, so the next deploy
-/// puts it back on sale.
+/// A developer product as inputs, without the icon keys.
+/// `discover` and `read` drop optional settings again when they are not managed.
 fn product_inputs(product: &DeveloperProduct) -> Value {
-    let price = if product.is_for_sale {
-        product.price().and_then(|price| u32::try_from(price).ok())
-    } else {
-        None
-    };
-    let mut inputs = DeveloperProductInputs {
+    DeveloperProductInputs {
         name: product.name.clone(),
         description: Some(product.description.clone()),
-        price: price.unwrap_or(0),
+        price: if product.is_for_sale {
+            product.price().and_then(|price| u32::try_from(price).ok())
+        } else {
+            None
+        },
         managed_pricing: product.is_managed_pricing_enabled,
         icon_file_path: None,
         icon_file_hash: None,
     }
-    .to_value();
-    if price.is_none() {
-        if let Some(map) = inputs.as_object_mut() {
-            map.insert("price".to_owned(), Value::Null);
-        }
-    }
-    inputs
+    .to_value()
 }
 
 /// `zzz_DEPRECATED(<UTC yyyymmddHHMMSS>)_<name>`, cut to Roblox's name limit. Product names
@@ -354,8 +346,8 @@ pub(crate) async fn create_product(
         name: Some(inputs.name.clone()),
         // An unmanaged description starts out empty.
         description: Some(inputs.description.clone().unwrap_or_default()),
-        is_for_sale: Some(true),
-        price: Some(u64::from(inputs.price)),
+        is_for_sale: Some(inputs.price.is_some()),
+        price: inputs.price.map(u64::from),
         is_managed_pricing_enabled: inputs.managed_pricing,
         icon,
     };
@@ -370,10 +362,13 @@ pub(crate) async fn create_product(
         )));
     }
     log::info!(
-        "{id}: created developer product {} \"{}\" for {} Robux",
+        "{id}: created developer product {} \"{}\" ({})",
         product.product_id,
         inputs.name,
-        inputs.price
+        match inputs.price {
+            Some(price) => format!("on sale for {price} Robux"),
+            None => "off sale".to_owned(),
+        }
     );
     Ok(product_outputs(&product))
 }
@@ -406,9 +401,8 @@ pub(crate) async fn update_product(
         }
     }
     if before.as_ref().map(|b| b.price) != Some(inputs.price) {
-        // A product is always on sale at its price.
-        write.is_for_sale = Some(true);
-        write.price = Some(u64::from(inputs.price));
+        write.is_for_sale = Some(inputs.price.is_some());
+        write.price = inputs.price.map(u64::from);
         changed.push("price");
     }
     if let Some(managed_pricing) = inputs.managed_pricing {

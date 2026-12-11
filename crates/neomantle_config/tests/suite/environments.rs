@@ -397,7 +397,7 @@ fn overrides_merge_mappings_per_key() {
         ProductConfig {
             name: "Test Gems".to_owned(),
             description: Some("Shiny".to_owned()),
-            price: 1,
+            price: Some(1),
             managed_pricing: None,
             icon: None,
         }
