@@ -207,6 +207,23 @@ pub enum ConfigProblem {
         first_file: String,
         second_file: String,
     },
+
+    #[error("a `codegen` entry has an empty `path`")]
+    EmptyCodegenPath,
+
+    #[error(
+        "codegen `{path}`: cannot infer `format` from the file extension (use `.luau`, `.lua` \
+         or `.json`, or set `format: luau` or `format: json`)"
+    )]
+    UnknownCodegenFormat { path: String },
+
+    #[error("codegen `{path}`: `dts: true` is only supported with `format: luau`")]
+    CodegenDtsRequiresLuau { path: String },
+
+    #[error(
+        "codegen `{path}`: `include` must list at least one section (or omit `include` for all)"
+    )]
+    EmptyCodegenInclude { path: String },
 }
 
 fn format_list(items: &[String]) -> String {

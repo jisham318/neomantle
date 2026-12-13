@@ -1,0 +1,756 @@
+//! Code generation for mapping resource labels to their Roblox IDs (Luau, Luau + `.d.ts`, JSON).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use anyhow::bail;
+use neomantle_config::{CodegenFormat, CodegenSection, CodegenTargetConfig, ResolvedProject};
+use neomantle_core::{kinds, ResourceState};
+use serde_json::{Map, Number, Value};
+
+use crate::term;
+
+/// The experience's own IDs (`experience_singleton`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExperienceIds {
+    pub universe_id: Option<u64>,
+    pub start_place_id: Option<u64>,
+}
+
+impl ExperienceIds {
+    fn is_empty(&self) -> bool {
+        self.universe_id.is_none() && self.start_place_id.is_none()
+    }
+
+    fn entries(&self) -> Vec<(&'static str, u64)> {
+        let mut out = Vec::with_capacity(2);
+        if let Some(id) = self.universe_id {
+            out.push(("universeId", id));
+        }
+        if let Some(id) = self.start_place_id {
+            out.push(("startPlaceId", id));
+        }
+        out
+    }
+}
+
+/// Flat label-to-Roblox-ID maps extracted from an environment's state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResourceIds {
+    pub experience: ExperienceIds,
+    pub places: BTreeMap<String, u64>,
+    pub passes: BTreeMap<String, u64>,
+    pub products: BTreeMap<String, u64>,
+    pub badges: BTreeMap<String, u64>,
+    pub assets: BTreeMap<String, u64>,
+    pub notifications: BTreeMap<String, String>,
+}
+
+impl ResourceIds {
+    /// Extracts every Roblox ID from the state's resources. Entries without a usable ID in their
+    /// outputs are skipped.
+    pub fn from_resources(resources: &[ResourceState]) -> Self {
+        let mut ids = ResourceIds::default();
+        for resource in resources {
+            match resource.kind.as_str() {
+                kinds::EXPERIENCE => {
+                    if let Some(id) = resource.outputs.get("universeId").and_then(Value::as_u64) {
+                        ids.experience.universe_id = Some(id);
+                    }
+                    if let Some(id) = resource.outputs.get("startPlaceId").and_then(Value::as_u64) {
+                        ids.experience.start_place_id = Some(id);
+                    }
+                }
+                kinds::PLACE => {
+                    if let Some(id) = resource.outputs.get("placeId").and_then(Value::as_u64) {
+                        ids.places.insert(label(resource).to_owned(), id);
+                    }
+                }
+                kinds::GAME_PASS => {
+                    if let Some(id) = resource.outputs.get("gamePassId").and_then(Value::as_u64) {
+                        ids.passes.insert(label(resource).to_owned(), id);
+                    }
+                }
+                kinds::DEVELOPER_PRODUCT => {
+                    if let Some(id) = resource.outputs.get("productId").and_then(Value::as_u64) {
+                        ids.products.insert(label(resource).to_owned(), id);
+                    }
+                }
+                kinds::BADGE => {
+                    if let Some(id) = resource.outputs.get("badgeId").and_then(Value::as_u64) {
+                        ids.badges.insert(label(resource).to_owned(), id);
+                    }
+                }
+                kinds::ASSET => {
+                    if let Some(id) = resource.outputs.get("assetId").and_then(Value::as_u64) {
+                        ids.assets.insert(label(resource).to_owned(), id);
+                    }
+                }
+                kinds::NOTIFICATION => {
+                    if let Some(id) = resource.outputs.get("id").and_then(Value::as_str) {
+                        ids.notifications
+                            .insert(label(resource).to_owned(), id.to_owned());
+                    }
+                }
+                _ => {}
+            }
+        }
+        ids
+    }
+}
+
+/// The part of a resource id after `<kind>_`.
+fn label(resource: &ResourceState) -> &str {
+    resource
+        .id
+        .strip_prefix(resource.kind.as_str())
+        .and_then(|rest| rest.strip_prefix('_'))
+        .unwrap_or(&resource.id)
+}
+
+/// Normalizes a section selection: `None` or empty means all sections; otherwise deduplicated in
+/// canonical order.
+pub fn resolve_sections(include: Option<&[CodegenSection]>) -> Vec<CodegenSection> {
+    match include {
+        None | Some([]) => CodegenSection::ALL.to_vec(),
+        Some(selected) => {
+            let set: BTreeSet<CodegenSection> = selected.iter().copied().collect();
+            CodegenSection::ALL
+                .into_iter()
+                .filter(|section| set.contains(section))
+                .collect()
+        }
+    }
+}
+
+/// Renders a `--!strict` Luau module returning frozen tables of Roblox IDs.
+pub fn render_luau(ids: &ResourceIds, environment: &str, sections: &[CodegenSection]) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "--!strict");
+    let _ = writeln!(
+        out,
+        "-- Generated by neomantle for environment {}. Do not edit by hand.",
+        luau_string(environment)
+    );
+    out.push('\n');
+    out.push_str("return table.freeze({\n");
+
+    for &section in sections {
+        let name = section.as_str();
+        match section {
+            CodegenSection::Experience => {
+                if ids.experience.is_empty() {
+                    let _ = writeln!(out, "\t{name} = table.freeze({{}}),");
+                } else {
+                    let _ = writeln!(out, "\t{name} = table.freeze({{");
+                    for (key, value) in ids.experience.entries() {
+                        let _ = writeln!(out, "\t\t{key} = {value},");
+                    }
+                    out.push_str("\t}),\n");
+                }
+            }
+            CodegenSection::Places => write_luau_u64_table(&mut out, name, &ids.places),
+            CodegenSection::Passes => write_luau_u64_table(&mut out, name, &ids.passes),
+            CodegenSection::Products => write_luau_u64_table(&mut out, name, &ids.products),
+            CodegenSection::Badges => write_luau_u64_table(&mut out, name, &ids.badges),
+            CodegenSection::Assets => write_luau_u64_table(&mut out, name, &ids.assets),
+            CodegenSection::Notifications => {
+                write_luau_str_table(&mut out, name, &ids.notifications)
+            }
+        }
+    }
+
+    out.push_str("})\n");
+    out
+}
+
+fn write_luau_u64_table(out: &mut String, name: &str, entries: &BTreeMap<String, u64>) {
+    if entries.is_empty() {
+        let _ = writeln!(out, "\t{name} = table.freeze({{}}),");
+        return;
+    }
+    let _ = writeln!(out, "\t{name} = table.freeze({{");
+    for (key, value) in entries {
+        let _ = writeln!(out, "\t\t{} = {value},", luau_key(key));
+    }
+    out.push_str("\t}),\n");
+}
+
+fn write_luau_str_table(out: &mut String, name: &str, entries: &BTreeMap<String, String>) {
+    if entries.is_empty() {
+        let _ = writeln!(out, "\t{name} = table.freeze({{}}),");
+        return;
+    }
+    let _ = writeln!(out, "\t{name} = table.freeze({{");
+    for (key, value) in entries {
+        let _ = writeln!(out, "\t\t{} = {},", luau_key(key), luau_string(value));
+    }
+    out.push_str("\t}),\n");
+}
+
+/// Renders a TypeScript `.d.ts` declaration file for roblox-ts matching [`render_luau`].
+pub fn render_dts(ids: &ResourceIds, environment: &str, sections: &[CodegenSection]) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "// Generated by neomantle for environment {}. Do not edit by hand.",
+        ts_string(environment)
+    );
+
+    for &section in sections {
+        out.push('\n');
+        let name = section.as_str();
+        match section {
+            CodegenSection::Experience => {
+                if ids.experience.is_empty() {
+                    let _ = writeln!(out, "export declare const {name}: {{}};");
+                } else {
+                    let _ = writeln!(out, "export declare const {name}: {{");
+                    for (key, value) in ids.experience.entries() {
+                        let _ = writeln!(out, "  readonly {key}: {value};");
+                    }
+                    out.push_str("};\n");
+                }
+            }
+            CodegenSection::Places => write_dts_u64_const(&mut out, name, &ids.places),
+            CodegenSection::Passes => write_dts_u64_const(&mut out, name, &ids.passes),
+            CodegenSection::Products => write_dts_u64_const(&mut out, name, &ids.products),
+            CodegenSection::Badges => write_dts_u64_const(&mut out, name, &ids.badges),
+            CodegenSection::Assets => write_dts_u64_const(&mut out, name, &ids.assets),
+            CodegenSection::Notifications => {
+                write_dts_str_const(&mut out, name, &ids.notifications)
+            }
+        }
+    }
+
+    out
+}
+
+fn write_dts_u64_const(out: &mut String, name: &str, entries: &BTreeMap<String, u64>) {
+    if entries.is_empty() {
+        let _ = writeln!(out, "export declare const {name}: {{}};");
+        return;
+    }
+    let _ = writeln!(out, "export declare const {name}: {{");
+    for (key, value) in entries {
+        let _ = writeln!(out, "  readonly {}: {value};", ts_property_key(key));
+    }
+    out.push_str("};\n");
+}
+
+fn write_dts_str_const(out: &mut String, name: &str, entries: &BTreeMap<String, String>) {
+    if entries.is_empty() {
+        let _ = writeln!(out, "export declare const {name}: {{}};");
+        return;
+    }
+    let _ = writeln!(out, "export declare const {name}: {{");
+    for (key, value) in entries {
+        let _ = writeln!(
+            out,
+            "  readonly {}: {};",
+            ts_property_key(key),
+            ts_string(value)
+        );
+    }
+    out.push_str("};\n");
+}
+
+/// Renders pretty JSON with a trailing newline.
+pub fn render_json(ids: &ResourceIds, sections: &[CodegenSection]) -> anyhow::Result<String> {
+    let mut root = Map::new();
+    for &section in sections {
+        let value = match section {
+            CodegenSection::Experience => {
+                let mut map = Map::new();
+                for (key, id) in ids.experience.entries() {
+                    map.insert(key.to_owned(), Value::Number(Number::from(id)));
+                }
+                Value::Object(map)
+            }
+            CodegenSection::Places => u64_map_to_json(&ids.places),
+            CodegenSection::Passes => u64_map_to_json(&ids.passes),
+            CodegenSection::Products => u64_map_to_json(&ids.products),
+            CodegenSection::Badges => u64_map_to_json(&ids.badges),
+            CodegenSection::Assets => u64_map_to_json(&ids.assets),
+            CodegenSection::Notifications => {
+                let mut map = Map::new();
+                for (key, id) in &ids.notifications {
+                    map.insert(key.clone(), Value::String(id.clone()));
+                }
+                Value::Object(map)
+            }
+        };
+        root.insert(section.as_str().to_owned(), value);
+    }
+    let mut text = serde_json::to_string_pretty(&Value::Object(root))?;
+    text.push('\n');
+    Ok(text)
+}
+
+fn u64_map_to_json(entries: &BTreeMap<String, u64>) -> Value {
+    let mut map = Map::new();
+    for (key, &id) in entries {
+        map.insert(key.clone(), Value::Number(Number::from(id)));
+    }
+    Value::Object(map)
+}
+
+/// Companion `.d.ts` path for a Luau file:
+///
+/// - `init.luau` / `init.lua` -> sibling `index.d.ts` (Rojo / roblox-ts convention)
+/// - `foo.luau` / `foo.lua` -> sibling `foo.d.ts`
+/// - anything else -> `<path>.d.ts`
+pub fn dts_path_for(luau_path: &Path) -> PathBuf {
+    let ext = luau_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    if matches!(ext.as_deref(), Some("luau" | "lua")) {
+        let stem = luau_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::to_ascii_lowercase);
+        if stem.as_deref() == Some("init") {
+            return luau_path.with_file_name("index.d.ts");
+        }
+        return luau_path.with_extension("d.ts");
+    }
+    let mut os = luau_path.as_os_str().to_os_string();
+    os.push(".d.ts");
+    PathBuf::from(os)
+}
+
+/// Writes one generated file (and its sibling `.d.ts` if `dts` is true), or writes to stdout
+/// when `output` is `None`.
+pub fn generate_one(
+    ids: &ResourceIds,
+    environment: &str,
+    format: CodegenFormat,
+    dts: bool,
+    sections: &[CodegenSection],
+    output: Option<&Path>,
+) -> anyhow::Result<()> {
+    if dts && format != CodegenFormat::Luau {
+        bail!("--dts is only supported with `luau` format");
+    }
+    if dts && output.is_none() {
+        bail!("--dts requires --output <FILE> (cannot write both .luau and .d.ts to stdout)");
+    }
+    let text = match format {
+        CodegenFormat::Luau => render_luau(ids, environment, sections),
+        CodegenFormat::Json => render_json(ids, sections)?,
+    };
+    term::write_output(&text, output)?;
+    if dts {
+        if let Some(luau_path) = output {
+            let dts_text = render_dts(ids, environment, sections);
+            let dts_path = dts_path_for(luau_path);
+            term::write_output(&dts_text, Some(&dts_path))?;
+        }
+    }
+    Ok(())
+}
+
+/// Runs every `codegen` target configured in `neomantle.yml`. Returns how many targets were
+/// generated.
+pub fn run_configured(
+    project: &ResolvedProject,
+    resources: &[ResourceState],
+) -> anyhow::Result<usize> {
+    if project.codegen.is_empty() {
+        return Ok(0);
+    }
+    let ids = ResourceIds::from_resources(resources);
+    for entry in &project.codegen {
+        write_configured_target(project, entry, &ids)?;
+    }
+    Ok(project.codegen.len())
+}
+
+fn write_configured_target(
+    project: &ResolvedProject,
+    entry: &CodegenTargetConfig,
+    ids: &ResourceIds,
+) -> anyhow::Result<()> {
+    let Some(format) = entry.effective_format() else {
+        bail!(
+            "codegen `{}`: cannot infer format from extension (set `format: luau` or `format: json`)",
+            entry.path
+        );
+    };
+    let sections = resolve_sections(entry.include.as_deref());
+    let output_path = project.project_dir.join(&entry.path);
+    generate_one(
+        ids,
+        &project.environment_label,
+        format,
+        entry.effective_dts(),
+        &sections,
+        Some(&output_path),
+    )
+}
+
+fn is_luau_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return false;
+    }
+    !matches!(
+        name,
+        "and"
+            | "break"
+            | "do"
+            | "else"
+            | "elseif"
+            | "end"
+            | "false"
+            | "for"
+            | "function"
+            | "if"
+            | "in"
+            | "local"
+            | "nil"
+            | "not"
+            | "or"
+            | "repeat"
+            | "return"
+            | "then"
+            | "true"
+            | "until"
+            | "while"
+    )
+}
+
+fn luau_key(name: &str) -> String {
+    if is_luau_identifier(name) {
+        name.to_owned()
+    } else {
+        format!("[{}]", luau_string(name))
+    }
+}
+
+fn luau_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{{{:x}}}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn is_ts_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_' || first == '$')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+}
+
+fn ts_property_key(name: &str) -> String {
+    if is_ts_identifier(name) {
+        name.to_owned()
+    } else {
+        ts_string(name)
+    }
+}
+
+fn ts_string(value: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+    use serde_json::json;
+
+    use super::*;
+    use crate::context::test_support::state;
+
+    fn realistic_state() -> Vec<ResourceState> {
+        vec![
+            state(
+                "experience_singleton",
+                "experience",
+                json!({}),
+                json!({"universeId": 4000000001u64, "startPlaceId": 50000000000001u64}),
+            ),
+            state(
+                "place_start",
+                "place",
+                json!({"isStart": true}),
+                json!({"placeId": 50000000000001u64}),
+            ),
+            state(
+                "place_arena",
+                "place",
+                json!({"isStart": false}),
+                json!({"placeId": 90000000001u64}),
+            ),
+            state(
+                "placeFile_start",
+                "placeFile",
+                json!({}),
+                json!({"version": 7}),
+            ),
+            state(
+                "gamePass_vip",
+                "gamePass",
+                json!({}),
+                json!({"gamePassId": 3, "iconAssetId": 4}),
+            ),
+            state(
+                "gamePass_founder",
+                "gamePass",
+                json!({}),
+                json!({"gamePassId": 31}),
+            ),
+            state(
+                "developerProduct_gems100",
+                "developerProduct",
+                json!({}),
+                json!({"productId": 5, "iconAssetId": 55}),
+            ),
+            state(
+                "developerProduct_end",
+                "developerProduct",
+                json!({}),
+                json!({"productId": 6}),
+            ),
+            state(
+                "badge_welcome",
+                "badge",
+                json!({}),
+                json!({"badgeId": 9, "iconAssetId": 91}),
+            ),
+            state(
+                "asset_marketing/logo.png",
+                "asset",
+                json!({}),
+                json!({"assetId": 6}),
+            ),
+            state(
+                "asset_assets/sounds/win_1.ogg",
+                "asset",
+                json!({}),
+                json!({"assetId": 61}),
+            ),
+            state(
+                "notification_invite",
+                "notification",
+                json!({}),
+                json!({"id": "0b3c-notif"}),
+            ),
+            state(
+                "config_singleton",
+                "config",
+                json!({}),
+                json!({"configVersion": 12}),
+            ),
+        ]
+    }
+
+    #[test]
+    fn renders_luau_with_frozen_tables_and_escaped_keys() {
+        let ids = ResourceIds::from_resources(&realistic_state());
+        let luau = render_luau(&ids, "production", &CodegenSection::ALL);
+        assert_eq!(
+            luau,
+            concat!(
+                "--!strict\n",
+                "-- Generated by neomantle for environment \"production\". Do not edit by hand.\n",
+                "\n",
+                "return table.freeze({\n",
+                "\texperience = table.freeze({\n",
+                "\t\tuniverseId = 4000000001,\n",
+                "\t\tstartPlaceId = 50000000000001,\n",
+                "\t}),\n",
+                "\tplaces = table.freeze({\n",
+                "\t\tarena = 90000000001,\n",
+                "\t\tstart = 50000000000001,\n",
+                "\t}),\n",
+                "\tpasses = table.freeze({\n",
+                "\t\tfounder = 31,\n",
+                "\t\tvip = 3,\n",
+                "\t}),\n",
+                "\tproducts = table.freeze({\n",
+                "\t\t[\"end\"] = 6,\n",
+                "\t\tgems100 = 5,\n",
+                "\t}),\n",
+                "\tbadges = table.freeze({\n",
+                "\t\twelcome = 9,\n",
+                "\t}),\n",
+                "\tassets = table.freeze({\n",
+                "\t\t[\"assets/sounds/win_1.ogg\"] = 61,\n",
+                "\t\t[\"marketing/logo.png\"] = 6,\n",
+                "\t}),\n",
+                "\tnotifications = table.freeze({\n",
+                "\t\tinvite = \"0b3c-notif\",\n",
+                "\t}),\n",
+                "})\n",
+            )
+        );
+    }
+
+    #[test]
+    fn renders_dts_for_roblox_ts() {
+        let ids = ResourceIds::from_resources(&realistic_state());
+        let dts = render_dts(&ids, "production", &CodegenSection::ALL);
+        assert_eq!(
+            dts,
+            concat!(
+                "// Generated by neomantle for environment \"production\". Do not edit by hand.\n",
+                "\n",
+                "export declare const experience: {\n",
+                "  readonly universeId: 4000000001;\n",
+                "  readonly startPlaceId: 50000000000001;\n",
+                "};\n",
+                "\n",
+                "export declare const places: {\n",
+                "  readonly arena: 90000000001;\n",
+                "  readonly start: 50000000000001;\n",
+                "};\n",
+                "\n",
+                "export declare const passes: {\n",
+                "  readonly founder: 31;\n",
+                "  readonly vip: 3;\n",
+                "};\n",
+                "\n",
+                "export declare const products: {\n",
+                "  readonly end: 6;\n",
+                "  readonly gems100: 5;\n",
+                "};\n",
+                "\n",
+                "export declare const badges: {\n",
+                "  readonly welcome: 9;\n",
+                "};\n",
+                "\n",
+                "export declare const assets: {\n",
+                "  readonly \"assets/sounds/win_1.ogg\": 61;\n",
+                "  readonly \"marketing/logo.png\": 6;\n",
+                "};\n",
+                "\n",
+                "export declare const notifications: {\n",
+                "  readonly invite: \"0b3c-notif\";\n",
+                "};\n",
+            )
+        );
+    }
+
+    #[test]
+    fn renders_json_with_flat_id_maps() {
+        let ids = ResourceIds::from_resources(&realistic_state());
+        let text = render_json(&ids, &CodegenSection::ALL).unwrap();
+        let parsed: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            parsed,
+            json!({
+                "experience": {
+                    "universeId": 4000000001u64,
+                    "startPlaceId": 50000000000001u64,
+                },
+                "places": {
+                    "arena": 90000000001u64,
+                    "start": 50000000000001u64,
+                },
+                "passes": {
+                    "founder": 31,
+                    "vip": 3,
+                },
+                "products": {
+                    "end": 6,
+                    "gems100": 5,
+                },
+                "badges": {
+                    "welcome": 9,
+                },
+                "assets": {
+                    "assets/sounds/win_1.ogg": 61,
+                    "marketing/logo.png": 6,
+                },
+                "notifications": {
+                    "invite": "0b3c-notif",
+                },
+            })
+        );
+        assert!(text.ends_with('\n'));
+    }
+
+    #[test]
+    fn renders_filtered_and_empty_sections() {
+        let ids = ResourceIds::default();
+        let sections = resolve_sections(Some(&[
+            CodegenSection::Products,
+            CodegenSection::Passes,
+            CodegenSection::Products,
+        ]));
+        assert_eq!(
+            sections,
+            vec![CodegenSection::Passes, CodegenSection::Products]
+        );
+        assert_eq!(
+            render_luau(&ids, "staging", &sections),
+            concat!(
+                "--!strict\n",
+                "-- Generated by neomantle for environment \"staging\". Do not edit by hand.\n",
+                "\n",
+                "return table.freeze({\n",
+                "\tpasses = table.freeze({}),\n",
+                "\tproducts = table.freeze({}),\n",
+                "})\n",
+            )
+        );
+        assert_eq!(
+            render_dts(&ids, "staging", &sections),
+            concat!(
+                "// Generated by neomantle for environment \"staging\". Do not edit by hand.\n",
+                "\n",
+                "export declare const passes: {};\n",
+                "\n",
+                "export declare const products: {};\n",
+            )
+        );
+    }
+
+    #[test]
+    fn dts_sibling_paths_follow_roblox_ts_conventions() {
+        assert_eq!(
+            dts_path_for(Path::new("src/shared/ids.luau")),
+            PathBuf::from("src/shared/ids.d.ts")
+        );
+        assert_eq!(
+            dts_path_for(Path::new("src/shared/ids.lua")),
+            PathBuf::from("src/shared/ids.d.ts")
+        );
+        assert_eq!(
+            dts_path_for(Path::new("src/shared/ids/init.luau")),
+            PathBuf::from("src/shared/ids/index.d.ts")
+        );
+        assert_eq!(
+            dts_path_for(Path::new("src/shared/ids/init.lua")),
+            PathBuf::from("src/shared/ids/index.d.ts")
+        );
+        assert_eq!(
+            dts_path_for(Path::new("src/shared/ids")),
+            PathBuf::from("src/shared/ids.d.ts")
+        );
+    }
+}

@@ -2154,3 +2154,88 @@ async fn drift_is_shown_by_plan_refresh_recorded_by_refresh_and_undone_by_deploy
         .assert_stderr("No changes. 9 resources are up to date.")
         .assert_no_mutations();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deploy_and_import_automatically_run_configured_codegen() {
+    let fake = FakeRoblox::start(World::new().with_key(KEY, ALL_SCOPES).with_cookie(COOKIE)).await;
+    let project = Project::new(
+        r#"
+auth:
+  apiKeyEnv: LIFECYCLE_API_KEY
+  cookieEnv: LIFECYCLE_COOKIE
+
+environments:
+  - label: staging
+
+target:
+  experience:
+    places:
+      start: {}
+    products:
+      gems100:
+        name: 100 Gems
+        price: 99
+    passes:
+      vip:
+        name: VIP
+        price: 499
+    codegen:
+      - path: src/ids.luau
+        dts: true
+      - path: generated/ids.json
+"#,
+    );
+    let cli = Cli::new(&fake, &project, "staging").with_cookie();
+
+    cli.run(&["deploy", "--create-experience"]).assert_code(0);
+
+    let universe_id = project.resource("staging", "experience_singleton")["outputs"]["universeId"]
+        .as_u64()
+        .expect("universeId");
+    let product_id = project.resource("staging", "developerProduct_gems100")["outputs"]
+        ["productId"]
+        .as_u64()
+        .expect("productId");
+    let pass_id = project.resource("staging", "gamePass_vip")["outputs"]["gamePassId"]
+        .as_u64()
+        .expect("gamePassId");
+
+    let luau_path = project.path().join("src/ids.luau");
+    let dts_path = project.path().join("src/ids.d.ts");
+    let json_path = project.path().join("generated/ids.json");
+
+    let luau = std::fs::read_to_string(&luau_path).expect("luau generated on deploy");
+    let dts = std::fs::read_to_string(&dts_path).expect("dts generated on deploy");
+    let json_val: Value =
+        serde_json::from_str(&std::fs::read_to_string(&json_path).expect("json generated"))
+            .expect("valid json");
+
+    assert!(luau.contains(&format!("gems100 = {product_id},")), "{luau}");
+    assert!(luau.contains(&format!("vip = {pass_id},")), "{luau}");
+    assert!(
+        dts.contains(&format!("readonly gems100: {product_id};")),
+        "{dts}"
+    );
+    assert!(dts.contains(&format!("readonly vip: {pass_id};")), "{dts}");
+    assert_eq!(json_val["products"]["gems100"], json!(product_id));
+    assert_eq!(json_val["passes"]["vip"], json!(pass_id));
+
+    // Clear state + generated files, then verify `import` regenerates them automatically.
+    std::fs::remove_file(project.state_path()).unwrap();
+    std::fs::remove_file(&luau_path).unwrap();
+    std::fs::remove_file(&dts_path).unwrap();
+    std::fs::remove_file(&json_path).unwrap();
+
+    cli.run(&["import", "--experience-id", &universe_id.to_string()])
+        .assert_code(0);
+
+    let imported_luau = std::fs::read_to_string(&luau_path).expect("luau generated on import");
+    let imported_dts = std::fs::read_to_string(&dts_path).expect("dts generated on import");
+    let imported_json: Value =
+        serde_json::from_str(&std::fs::read_to_string(&json_path).expect("json generated"))
+            .expect("valid json");
+
+    assert_eq!(imported_luau, luau);
+    assert_eq!(imported_dts, dts);
+    assert_eq!(imported_json, json_val);
+}

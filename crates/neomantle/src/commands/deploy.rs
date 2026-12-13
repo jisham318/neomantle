@@ -298,6 +298,17 @@ pub async fn run(args: &DeployArgs) -> anyhow::Result<Outcome> {
             tag_commit(&project.project_dir, &tags);
         }
     }
+    let codegen_ok = if !project.codegen.is_empty() && !resources.is_empty() {
+        match crate::codegen::run_configured(&project, &resources) {
+            Ok(_) => true,
+            Err(error) => {
+                term::error(&format!("codegen failed: {error}"));
+                false
+            }
+        }
+    } else {
+        true
+    };
     if let Some(place_id) = context::start_place_id(&resources) {
         term::note(&format!(
             "Experience: https://www.roblox.com/games/{place_id}"
@@ -308,11 +319,14 @@ pub async fn run(args: &DeployArgs) -> anyhow::Result<Outcome> {
     if succeeded && !restarted {
         term::error("the deploy succeeded, but servers were not restarted (see above)");
     }
+    if succeeded && !codegen_ok {
+        term::error("the deploy succeeded, but codegen failed (see above)");
+    }
     if succeeded && !saved {
         term::error("the deploy succeeded, but the state was not saved (see above)");
     }
     Ok(engine_outcome(
-        succeeded && restarted,
+        succeeded && restarted && codegen_ok,
         saved,
         &report,
         "neomantle deploy",

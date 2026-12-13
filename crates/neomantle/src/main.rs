@@ -10,6 +10,7 @@ use clap::Parser;
 
 mod auth;
 mod cli;
+mod codegen;
 mod commands;
 mod context;
 mod credentials;

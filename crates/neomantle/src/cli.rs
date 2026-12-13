@@ -66,6 +66,8 @@ pub enum Command {
     Refresh(RefreshArgs),
     /// Print the ids of the deployed resources
     Outputs(OutputsArgs),
+    /// Generate Luau (with optional `.d.ts`) or JSON mappings of resource labels to Roblox IDs
+    Codegen(CodegenArgs),
     /// Check the credentials and what the config needs from them
     Doctor(DoctorArgs),
     /// Restart the experience's servers
@@ -189,6 +191,73 @@ pub struct OutputsArgs {
     pub format: OutputsFormat,
 
     /// Write the outputs to this file instead of stdout
+    #[arg(short, long, value_name = "FILE")]
+    pub output: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CodegenFormatArg {
+    /// `--!strict` Luau module returning frozen tables of Roblox IDs
+    Luau,
+    /// JSON object mapping resource labels to Roblox IDs
+    Json,
+}
+
+impl From<CodegenFormatArg> for neomantle_config::CodegenFormat {
+    fn from(value: CodegenFormatArg) -> Self {
+        match value {
+            CodegenFormatArg::Luau => neomantle_config::CodegenFormat::Luau,
+            CodegenFormatArg::Json => neomantle_config::CodegenFormat::Json,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CodegenSectionArg {
+    Experience,
+    Places,
+    Passes,
+    Products,
+    Badges,
+    Assets,
+    Notifications,
+}
+
+impl From<CodegenSectionArg> for neomantle_config::CodegenSection {
+    fn from(value: CodegenSectionArg) -> Self {
+        match value {
+            CodegenSectionArg::Experience => neomantle_config::CodegenSection::Experience,
+            CodegenSectionArg::Places => neomantle_config::CodegenSection::Places,
+            CodegenSectionArg::Passes => neomantle_config::CodegenSection::Passes,
+            CodegenSectionArg::Products => neomantle_config::CodegenSection::Products,
+            CodegenSectionArg::Badges => neomantle_config::CodegenSection::Badges,
+            CodegenSectionArg::Assets => neomantle_config::CodegenSection::Assets,
+            CodegenSectionArg::Notifications => neomantle_config::CodegenSection::Notifications,
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct CodegenArgs {
+    #[command(flatten)]
+    pub project: ProjectArgs,
+
+    /// Output format (`luau` or `json`). With `--output`, inferred from the file extension
+    /// when omitted; without `--output`, defaults to `luau`. When no flags are given and
+    /// `codegen` is configured in `neomantle.yml`, all configured targets are generated instead
+    #[arg(long, short, value_enum)]
+    pub format: Option<CodegenFormatArg>,
+
+    /// Also write a sibling `.d.ts` declaration file for roblox-ts alongside the `.luau` file
+    /// (requires `--output` and `luau` format)
+    #[arg(long)]
+    pub dts: bool,
+
+    /// Limit output to these resource sections (repeatable, or comma-separated). Defaults to all
+    #[arg(long, value_enum, value_delimiter = ',')]
+    pub include: Vec<CodegenSectionArg>,
+
+    /// Write the generated code to this file instead of stdout
     #[arg(short, long, value_name = "FILE")]
     pub output: Option<PathBuf>,
 }
@@ -383,5 +452,41 @@ mod tests {
             Cli::try_parse_from(["neomantle", "restart", "--bleed-off-minutes", "61"]).is_err()
         );
         assert!(Cli::try_parse_from(["neomantle", "restart", "--bleed-off-minutes", "5"]).is_ok());
+    }
+
+    #[test]
+    fn codegen_parses_format_dts_include_and_output() {
+        let cli = Cli::try_parse_from([
+            "neomantle",
+            "codegen",
+            "proj",
+            "-e",
+            "production",
+            "--format",
+            "luau",
+            "--dts",
+            "--include",
+            "products,passes",
+            "--include",
+            "badges",
+            "-o",
+            "src/ids.luau",
+        ])
+        .unwrap();
+        let Command::Codegen(args) = cli.command else {
+            panic!("expected codegen");
+        };
+        assert_eq!(args.project.environment.as_deref(), Some("production"));
+        assert_eq!(args.format, Some(CodegenFormatArg::Luau));
+        assert!(args.dts);
+        assert_eq!(
+            args.include,
+            vec![
+                CodegenSectionArg::Products,
+                CodegenSectionArg::Passes,
+                CodegenSectionArg::Badges,
+            ]
+        );
+        assert_eq!(args.output, Some(PathBuf::from("src/ids.luau")));
     }
 }

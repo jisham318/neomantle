@@ -995,3 +995,67 @@ target:
     assert_eq!(configuration.playability, None);
     assert_eq!(configuration.avatar_type, None);
 }
+
+#[test]
+fn codegen_entries_parse_and_validate() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = parse_ok(&format!(
+        r#"{ENVIRONMENTS}target:
+  experience:
+    places:
+      start: {{}}
+    codegen:
+      - path: src/shared/ids.luau
+        dts: true
+      - path: generated/products.json
+        include: [products, passes]
+      - path: generated/custom
+        format: luau
+"#
+    ));
+    let target = config.target.experience();
+    let codegen = target.codegen.as_ref().unwrap();
+    assert_eq!(codegen.len(), 3);
+    assert_eq!(codegen[0].effective_format(), Some(CodegenFormat::Luau));
+    assert!(codegen[0].effective_dts());
+    assert_eq!(codegen[1].effective_format(), Some(CodegenFormat::Json));
+    assert!(!codegen[1].effective_dts());
+    assert_eq!(
+        codegen[1].include.as_deref(),
+        Some(&[CodegenSection::Products, CodegenSection::Passes][..])
+    );
+    assert_eq!(codegen[2].effective_format(), Some(CodegenFormat::Luau));
+    assert!(validate_target(target, dir.path()).is_empty());
+
+    // Invalid codegen entries are reported as problems.
+    let bad = parse_ok(&format!(
+        r#"{ENVIRONMENTS}target:
+  experience:
+    places:
+      start: {{}}
+    codegen:
+      - path: "  "
+      - path: ids.txt
+      - path: ids.json
+        dts: true
+      - path: ids.luau
+        include: []
+"#
+    ));
+    let problems = validate_target(bad.target.experience(), dir.path());
+    assert_eq!(
+        problems,
+        vec![
+            ConfigProblem::EmptyCodegenPath,
+            ConfigProblem::UnknownCodegenFormat {
+                path: "ids.txt".to_owned(),
+            },
+            ConfigProblem::CodegenDtsRequiresLuau {
+                path: "ids.json".to_owned(),
+            },
+            ConfigProblem::EmptyCodegenInclude {
+                path: "ids.luau".to_owned(),
+            },
+        ]
+    );
+}

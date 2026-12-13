@@ -283,6 +283,31 @@ pub(crate) fn check_target(
         }
     }
 
+    // Codegen.
+    for entry in target.codegen.iter().flatten() {
+        let trimmed = entry.path.trim();
+        if trimmed.is_empty() {
+            problems.push(ConfigProblem::EmptyCodegenPath);
+            continue;
+        }
+        match entry.effective_format() {
+            None => problems.push(ConfigProblem::UnknownCodegenFormat {
+                path: entry.path.clone(),
+            }),
+            Some(crate::config::CodegenFormat::Json) if entry.effective_dts() => {
+                problems.push(ConfigProblem::CodegenDtsRequiresLuau {
+                    path: entry.path.clone(),
+                });
+            }
+            Some(_) => {}
+        }
+        if entry.include.as_ref().is_some_and(Vec::is_empty) {
+            problems.push(ConfigProblem::EmptyCodegenInclude {
+                path: entry.path.clone(),
+            });
+        }
+    }
+
     (
         CheckedTarget {
             assets,

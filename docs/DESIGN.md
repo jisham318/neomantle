@@ -234,6 +234,11 @@ target:
       when: placeFileChanged           # never | placeFileChanged | always   default never
       bleedOffMinutes: 5               # optional, 1-60: soft restart
       closeAllVersions: false
+    codegen:                           # new: generated ID files, written after deploy/import and by `codegen`
+      - path: src/shared/ids.luau
+        format: luau                   # optional: inferred from .luau/.lua/.json
+        dts: true                      # optional: sibling .d.ts for roblox-ts (luau only)
+        include: [products, passes]    # optional: omit for all sections
 ```
 
 ### 5.1 Environment resolution
@@ -550,6 +555,7 @@ neomantle import   [PROJECT] [-e ENV] --experience-id <ID> [--place <label>=<ID>
                    [--assume-files-current] [--force]
 neomantle refresh  [PROJECT] [-e ENV]
 neomantle outputs  [PROJECT] [-e ENV] [--format json|yaml|raw] [-o FILE]
+neomantle codegen  [PROJECT] [-e ENV] [--format luau|json] [--dts] [--include SECTION]... [-o FILE]
 neomantle doctor   [PROJECT] [-e ENV] [--check-cookie]   # credentials, scopes, what the config needs
 neomantle restart  [PROJECT] [-e ENV] [--bleed-off-minutes N]
 neomantle state    download|upload [PROJECT] [--key KEY] [--force]

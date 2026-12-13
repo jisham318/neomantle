@@ -2051,3 +2051,153 @@ async fn a_state_another_run_holds_is_refused_readably_and_before_anything_is_sh
     .assert_stderr("--yes");
     assert_eq!(std::fs::read_to_string(state_path(&dir)).unwrap(), STATE);
 }
+
+// ---------------------------------------------------------------------------------------------
+// codegen
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn codegen_prints_luau_and_json_to_stdout() {
+    let dir = project_with_state();
+
+    // Default format is Luau to stdout.
+    let result = run(neomantle(NOWHERE)
+        .args(["codegen", "-e", "staging"])
+        .arg(dir.path()));
+    result.assert_code(0);
+    assert!(
+        result.stdout.starts_with("--!strict\n"),
+        "{}",
+        result.stdout
+    );
+    assert!(result.stdout.contains("gems100 = 5,"), "{}", result.stdout);
+    assert!(result.stdout.contains("vip = 3,"), "{}", result.stdout);
+    assert!(
+        result.stdout.contains("[\"marketing/logo.png\"] = 6,"),
+        "{}",
+        result.stdout
+    );
+
+    // JSON with --include filter.
+    let result = run(neomantle(NOWHERE)
+        .args([
+            "codegen",
+            "-e",
+            "staging",
+            "--format",
+            "json",
+            "--include",
+            "products,passes",
+        ])
+        .arg(dir.path()));
+    result.assert_code(0);
+    let parsed: Value = serde_json::from_str(&result.stdout).expect("valid JSON");
+    assert_eq!(
+        parsed,
+        json!({
+            "passes": { "vip": 3 },
+            "products": { "gems100": 5 },
+        })
+    );
+}
+
+#[test]
+fn codegen_writes_luau_with_dts_and_infers_json_from_extension() {
+    let dir = project_with_state();
+
+    let luau_file = dir.path().join("src").join("shared").join("ids.luau");
+    let dts_file = dir.path().join("src").join("shared").join("ids.d.ts");
+    let result = run(neomantle(NOWHERE)
+        .args(["codegen", "-e", "staging", "--dts", "-o"])
+        .arg(&luau_file)
+        .arg(dir.path()));
+    result.assert_code(0).assert_no_stdout();
+    let luau = std::fs::read_to_string(&luau_file).expect("luau written");
+    let dts = std::fs::read_to_string(&dts_file).expect("dts written");
+    assert!(luau.contains("gems100 = 5,"), "{luau}");
+    assert!(dts.contains("readonly gems100: 5;"), "{dts}");
+    assert!(dts.contains("readonly \"marketing/logo.png\": 6;"), "{dts}");
+
+    // init.luau produces sibling index.d.ts.
+    let init_file = dir.path().join("src").join("ids").join("init.luau");
+    let index_dts = dir.path().join("src").join("ids").join("index.d.ts");
+    run(neomantle(NOWHERE)
+        .args(["codegen", "-e", "staging", "--dts", "-o"])
+        .arg(&init_file)
+        .arg(dir.path()))
+    .assert_code(0)
+    .assert_no_stdout();
+    assert!(init_file.is_file());
+    assert!(index_dts.is_file());
+
+    // .json extension infers JSON without --format.
+    let json_file = dir.path().join("out").join("ids.json");
+    run(neomantle(NOWHERE)
+        .args(["codegen", "-e", "staging", "-o"])
+        .arg(&json_file)
+        .arg(dir.path()))
+    .assert_code(0)
+    .assert_no_stdout();
+    let parsed: Value =
+        serde_json::from_str(&std::fs::read_to_string(&json_file).expect("json written"))
+            .expect("valid JSON");
+    assert_eq!(parsed["products"]["gems100"], json!(5));
+}
+
+#[test]
+fn codegen_runs_all_targets_configured_in_neomantle_yml() {
+    let config = format!(
+        r#"{CONFIG}    codegen:
+      - path: src/ids.luau
+        dts: true
+      - path: generated/products.json
+        include: [products]
+"#
+    );
+    let dir = project(&config);
+    std::fs::write(dir.path().join(STATE_FILE), STATE).expect("write state");
+
+    let result = run(neomantle(NOWHERE)
+        .args(["codegen", "-e", "staging"])
+        .arg(dir.path()));
+    result.assert_code(0).assert_no_stdout();
+
+    let luau = std::fs::read_to_string(dir.path().join("src/ids.luau")).expect("luau");
+    let dts = std::fs::read_to_string(dir.path().join("src/ids.d.ts")).expect("dts");
+    let json_text =
+        std::fs::read_to_string(dir.path().join("generated/products.json")).expect("json");
+    assert!(luau.contains("gems100 = 5,"), "{luau}");
+    assert!(dts.contains("readonly gems100: 5;"), "{dts}");
+    let parsed: Value = serde_json::from_str(&json_text).expect("valid JSON");
+    assert_eq!(parsed, json!({ "products": { "gems100": 5 } }));
+}
+
+#[test]
+fn codegen_errors_on_missing_state_or_invalid_dts_usage() {
+    let empty_dir = project(CONFIG);
+    run(neomantle(NOWHERE)
+        .args(["codegen", "-e", "staging"])
+        .arg(empty_dir.path()))
+    .assert_code(1)
+    .assert_no_stdout()
+    .assert_stderr("has no state");
+
+    let dir = project_with_state();
+    // --dts without -o
+    run(neomantle(NOWHERE)
+        .args(["codegen", "-e", "staging", "--dts"])
+        .arg(dir.path()))
+    .assert_code(1)
+    .assert_no_stdout()
+    .assert_stderr("--dts requires --output");
+
+    // --dts with json format
+    run(neomantle(NOWHERE)
+        .args([
+            "codegen", "-e", "staging", "--format", "json", "--dts", "-o", "out.json",
+        ])
+        .arg(dir.path()))
+    .assert_code(1)
+    .assert_no_stdout()
+    .assert_stderr("--dts is only supported with `luau` format");
+}

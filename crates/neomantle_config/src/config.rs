@@ -287,6 +287,12 @@ pub struct ExperienceTargetConfig {
     /// not a resource. By default servers are never restarted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restart_servers: Option<RestartServersConfig>,
+
+    /// Generated ID files (Luau, Luau + `.d.ts`, or JSON) mapping resource labels to their Roblox
+    /// IDs. Written automatically after `deploy` and `import`, and on demand with
+    /// `neomantle codegen`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codegen: Option<Vec<CodegenTargetConfig>>,
 }
 
 /// Experience-wide settings. Every key is optional; an absent key is not touched on Roblox.
@@ -1017,6 +1023,106 @@ pub enum RestartWhen {
     PlaceFileChanged,
     /// Servers are restarted after every successful deploy.
     Always,
+}
+
+/// One generated ID file written after `deploy` / `import` and by `neomantle codegen`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CodegenTargetConfig {
+    /// Output file path, relative to the project directory (for example `src/shared/ids.luau` or
+    /// `ids.json`).
+    pub path: String,
+
+    /// Output format: `luau` or `json`. When omitted, inferred from `path`'s extension
+    /// (`.luau` / `.lua` -> `luau`, `.json` -> `json`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<CodegenFormat>,
+
+    /// Also write a sibling `.d.ts` declaration file for roblox-ts alongside the `.luau` file
+    /// (`foo.luau` -> `foo.d.ts`, `init.luau` -> `index.d.ts`). Only valid for `luau` format.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dts: Option<bool>,
+
+    /// Which resource sections to include. When omitted, all sections are included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include: Option<Vec<CodegenSection>>,
+}
+
+impl CodegenTargetConfig {
+    /// The configured format, or inferred from `path`'s file extension when `format` is omitted.
+    pub fn effective_format(&self) -> Option<CodegenFormat> {
+        self.format
+            .or_else(|| CodegenFormat::from_path(std::path::Path::new(&self.path)))
+    }
+
+    /// Whether to emit a sibling `.d.ts` declaration file.
+    pub fn effective_dts(&self) -> bool {
+        self.dts.unwrap_or(false)
+    }
+}
+
+/// Output format of a generated ID file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum CodegenFormat {
+    /// A `--!strict` Luau module returning frozen tables of Roblox IDs.
+    Luau,
+    /// A JSON object mapping resource labels to Roblox IDs.
+    Json,
+}
+
+impl CodegenFormat {
+    /// Infers the format from a file path's extension (`.luau` / `.lua` -> `Luau`,
+    /// `.json` -> `Json`).
+    pub fn from_path(path: &std::path::Path) -> Option<Self> {
+        let ext = path.extension()?.to_str()?;
+        match ext.to_ascii_lowercase().as_str() {
+            "luau" | "lua" => Some(CodegenFormat::Luau),
+            "json" => Some(CodegenFormat::Json),
+            _ => None,
+        }
+    }
+}
+
+/// A resource section that can be included in a generated ID file.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum CodegenSection {
+    Experience,
+    Places,
+    Passes,
+    Products,
+    Badges,
+    Assets,
+    Notifications,
+}
+
+impl CodegenSection {
+    /// Every section, in canonical output order.
+    pub const ALL: [CodegenSection; 7] = [
+        CodegenSection::Experience,
+        CodegenSection::Places,
+        CodegenSection::Passes,
+        CodegenSection::Products,
+        CodegenSection::Badges,
+        CodegenSection::Assets,
+        CodegenSection::Notifications,
+    ];
+
+    /// The key name used in generated files (`experience`, `places`, ...).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            CodegenSection::Experience => "experience",
+            CodegenSection::Places => "places",
+            CodegenSection::Passes => "passes",
+            CodegenSection::Products => "products",
+            CodegenSection::Badges => "badges",
+            CodegenSection::Assets => "assets",
+            CodegenSection::Notifications => "notifications",
+        }
+    }
 }
 
 /// Result of deserializing a value that is either a plain string or a mapping.

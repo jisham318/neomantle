@@ -6,9 +6,9 @@ use std::process::Command;
 use serde_json::Value;
 
 use crate::config::{
-    AuthConfig, EnvironmentConfig, ExperienceConfigurationConfig, ExperienceTargetConfig,
-    OwnerConfig, PaymentsConfig, RestartServersConfig, StateConfig, TargetConfig,
-    TargetNamePrefixConfig,
+    AuthConfig, CodegenTargetConfig, EnvironmentConfig, ExperienceConfigurationConfig,
+    ExperienceTargetConfig, OwnerConfig, PaymentsConfig, RestartServersConfig, StateConfig,
+    TargetConfig, TargetNamePrefixConfig,
 };
 use crate::error::ConfigError;
 use crate::load::{load_config, LoadedConfig};
@@ -58,6 +58,8 @@ pub struct ResolvedProject {
     pub target: ExperienceTargetConfig,
     /// The merged target's `restartServers` block, if any.
     pub restart_servers: Option<RestartServersConfig>,
+    /// The merged target's `codegen` entries, if any.
+    pub codegen: Vec<CodegenTargetConfig>,
 }
 
 impl ResolvedProject {
@@ -211,6 +213,7 @@ pub fn resolve_project(
         state: config.state.clone(),
         tag_commit: selected.tag_commit,
         restart_servers: target.restart_servers,
+        codegen: target.codegen.clone().unwrap_or_default(),
         target,
     })))
 }

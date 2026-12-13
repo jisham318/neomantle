@@ -177,6 +177,7 @@ neomantle import   [PROJECT] [-e ENV] --experience-id <ID> [--place <label>=<ID>
                    [--assume-files-current] [--force]
 neomantle refresh  [PROJECT] [-e ENV]
 neomantle outputs  [PROJECT] [-e ENV] [--format json|yaml|raw] [-o FILE]
+neomantle codegen  [PROJECT] [-e ENV] [--format luau|json] [--dts] [--include SECTION]... [-o FILE]
 neomantle doctor   [PROJECT] [-e ENV] [--check-cookie]
 neomantle restart  [PROJECT] [-e ENV] [--bleed-off-minutes N]
 neomantle state    download|upload [PROJECT] [--key KEY] [--force]
@@ -193,6 +194,7 @@ neomantle schema
 | `import` | Adopts an existing experience into the state. See the quick start. |
 | `refresh` | Re-reads the resources in the state from Roblox and saves what differs, so the next plan shows changes made outside neomantle. |
 | `outputs` | Prints the ids of the deployed resources from the state (below). |
+| `codegen` | Generates Luau (with optional `.d.ts` for roblox-ts) or JSON files mapping resource labels to their Roblox IDs from the state. Also runs automatically after `deploy` and `import` when `codegen` is configured in `neomantle.yml`. |
 | `doctor` | Checks credentials against what the config needs. `--check-cookie` also looks for a Roblox Studio login when no cookie is set. |
 | `restart` | Restarts the experience's servers now. `closeAllVersions` and `bleedOffMinutes` come from the config's `restartServers`; `--bleed-off-minutes` overrides the latter. |
 | `state download`, `state upload` | With remote state: copies the whole state file from the bucket to the project directory, or back. Both print the number of resources each side has per environment, and refuse to overwrite a destination that holds a different state unless `--force` is given (an upload of an old local file would otherwise roll every environment back). |
@@ -233,6 +235,30 @@ neomantle outputs -e production
 A `config` entry with the config version is added when the project has `configs`. `--format
 raw` prints `{ "<resource id>": { "kind": ..., "outputs": ... } }` for every resource in the
 state.
+
+### Codegen
+
+Generate flat label-to-Roblox-ID modules (for `products`, `passes`, `badges`, `places`, `assets`,
+`notifications`, and `experience`) in Luau, Luau + `.d.ts` (for roblox-ts), or JSON:
+
+```sh
+neomantle codegen -e production                                   # Luau to stdout
+neomantle codegen -e production -o src/shared/ids.luau --dts      # writes ids.luau and ids.d.ts
+neomantle codegen -e production --format json --include products  # products only, as JSON
+```
+
+Or configure `codegen` in `neomantle.yml` so files are regenerated automatically after every
+`deploy` and `import` (and on demand with `neomantle codegen`):
+
+```yaml
+target:
+  experience:
+    codegen:
+      - path: src/shared/ids.luau
+        dts: true
+      - path: generated/ids.json
+        include: [products, passes]
+```
 
 ## Config reference
 
@@ -287,6 +313,7 @@ target:
     configs: { mode: managed, file: config/live.json, entries: { ... } }
     secrets: { MATCHMAKER_TOKEN: { env: MATCHMAKER_TOKEN, domain: "*.example.com" } }
     restartServers: { when: placeFileChanged, bleedOffMinutes: 5 }   # never | placeFileChanged | always
+    codegen: [{ path: src/shared/ids.luau, dts: true }]              # luau (+ optional .d.ts) or json
 ```
 
 Unknown keys are errors. The config file is looked for as `neomantle.yml`, `neomantle.yaml`,

@@ -204,6 +204,9 @@ pub async fn run(args: &ImportArgs) -> anyhow::Result<Outcome> {
     let found_count = found.len();
     let outcome = reimport(&existing, found, &desired);
     session.save(&outcome.resources).await?;
+    if !project.codegen.is_empty() && !outcome.resources.is_empty() {
+        crate::codegen::run_configured(&project, &outcome.resources)?;
+    }
     term::eprint(&Style::current().bold(&format!(
         "Imported {found_count} of {} into environment `{label}` ({location}).",
         count(desired.len(), "resource")

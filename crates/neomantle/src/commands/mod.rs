@@ -5,6 +5,7 @@ use neomantle_engine::{ApplyReport, StateSession};
 use crate::cli::{Cli, Command};
 use crate::{interrupt, term};
 
+mod codegen;
 mod deploy;
 mod destroy;
 mod doctor;
@@ -79,6 +80,7 @@ pub async fn run(cli: &Cli) -> anyhow::Result<Outcome> {
         Command::Import(args) => import::run(args).await,
         Command::Refresh(args) => refresh::run(args).await,
         Command::Outputs(args) => outputs::run(args).await,
+        Command::Codegen(args) => codegen::run(args).await,
         Command::Doctor(args) => doctor::run(args).await,
         Command::Restart(args) => restart::run(args).await,
         Command::State(args) => state::run(args).await,

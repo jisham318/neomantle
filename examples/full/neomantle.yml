@@ -148,3 +148,9 @@ target:
       when: placeFileChanged                # never | placeFileChanged | always
       bleedOffMinutes: 5
       closeAllVersions: false
+
+    codegen:                                # generated after deploy/import and by `neomantle codegen`
+      - path: generated/ids.luau
+        dts: true                           # also writes generated/ids.d.ts for roblox-ts
+      - path: generated/ids.json
+        include: [products, passes]
