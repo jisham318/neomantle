@@ -1,6 +1,7 @@
 //! `neomantle plan` (alias `diff`): what a deploy would change and which credentials it needs.
 //! Changes nothing, neither on Roblox nor in the state.
 
+use neomantle_config::TargetSection;
 use neomantle_core::{kinds, Provider, ResourceState};
 use neomantle_engine::{refresh, ActionKind, NoopObserver, Plan, PlanCounts};
 use serde::Serialize;
@@ -104,17 +105,26 @@ async fn refresh_in_memory(resources: &mut Vec<ResourceState>, provider: &dyn Pr
 }
 
 pub async fn run(args: &PlanArgs) -> anyhow::Result<Outcome> {
-    let Some(project) = context::load(&args.project)? else {
+    let sections: Vec<TargetSection> = args.only.iter().copied().map(Into::into).collect();
+    let only = (!sections.is_empty()).then_some(sections.as_slice());
+    let only_kinds = only.map(context::allowed_kinds);
+
+    let Some(project) = context::load_filtered(&args.project, only)? else {
         return Ok(Outcome::Success);
     };
-    let desired = context::desired(&project)?;
+    let desired = context::desired_filtered(&project, only)?;
     let roblox = context::connect(&project, false)?;
     let (mut resources, _) = context::read_state(&project).await?;
     if args.refresh && !resources.is_empty() {
         refresh_in_memory(&mut resources, &roblox.provider).await;
     }
 
-    let plan = neomantle_engine::plan(&desired, &resources, &roblox.provider)?;
+    let plan = neomantle_engine::plan_filtered(
+        &desired,
+        &resources,
+        &roblox.provider,
+        only_kinds.as_ref(),
+    )?;
     let auth = auth::check_plan(
         &roblox.client,
         &plan,

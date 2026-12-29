@@ -1125,6 +1125,66 @@ impl CodegenSection {
     }
 }
 
+/// A top-level resource section of `target.experience`, used by `--only` to scope a `plan` or
+/// `deploy` to a subset of resources without requiring unrelated files (such as place `.rbxl`
+/// files or live-config JSON) to exist on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum TargetSection {
+    Experience,
+    Places,
+    Passes,
+    Products,
+    Badges,
+    Assets,
+    Notifications,
+    Configs,
+    Secrets,
+}
+
+impl TargetSection {
+    /// The `neomantle_core::kinds` constants belonging to this section.
+    pub fn resource_kinds(self) -> &'static [&'static str] {
+        use neomantle_core::kinds;
+        match self {
+            TargetSection::Experience => &[
+                kinds::EXPERIENCE,
+                kinds::EXPERIENCE_ACTIVATION,
+                kinds::EXPERIENCE_SETTINGS,
+                kinds::EXPERIENCE_LEGACY_SETTINGS,
+                kinds::EXPERIENCE_ICON,
+                kinds::EXPERIENCE_THUMBNAILS,
+            ],
+            TargetSection::Places => &[
+                kinds::PLACE,
+                kinds::PLACE_FILE,
+                kinds::PLACE_SETTINGS,
+                kinds::PLACE_LEGACY_SETTINGS,
+            ],
+            TargetSection::Passes => &[kinds::GAME_PASS],
+            TargetSection::Products => &[kinds::DEVELOPER_PRODUCT],
+            TargetSection::Badges => &[kinds::BADGE],
+            TargetSection::Assets => &[kinds::ASSET, kinds::ASSET_ALIAS],
+            TargetSection::Notifications => &[kinds::NOTIFICATION],
+            TargetSection::Configs => &[kinds::CONFIG],
+            TargetSection::Secrets => &[kinds::SECRET],
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TargetSection::Experience => "experience",
+            TargetSection::Places => "places",
+            TargetSection::Passes => "passes",
+            TargetSection::Products => "products",
+            TargetSection::Badges => "badges",
+            TargetSection::Assets => "assets",
+            TargetSection::Notifications => "notifications",
+            TargetSection::Configs => "configs",
+            TargetSection::Secrets => "secrets",
+        }
+    }
+}
+
 /// Result of deserializing a value that is either a plain string or a mapping.
 enum StringOr<T> {
     String(String),

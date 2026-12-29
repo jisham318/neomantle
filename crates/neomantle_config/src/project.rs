@@ -8,11 +8,11 @@ use serde_json::Value;
 use crate::config::{
     AuthConfig, CodegenTargetConfig, EnvironmentConfig, ExperienceConfigurationConfig,
     ExperienceTargetConfig, OwnerConfig, PaymentsConfig, RestartServersConfig, StateConfig,
-    TargetConfig, TargetNamePrefixConfig,
+    TargetConfig, TargetNamePrefixConfig, TargetSection,
 };
 use crate::error::ConfigError;
 use crate::load::{load_config, LoadedConfig};
-use crate::validate::validate_target;
+use crate::validate::validate_target_filtered;
 
 /// What `HEAD` points at in the project's git repository.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,8 +140,18 @@ pub fn branch_matches(branch: &str, patterns: &[String]) -> bool {
 /// Loads the project and resolves it for `environment`, or for the current git branch when
 /// `environment` is `None`.
 pub fn load_project(project: &Path, environment: Option<&str>) -> Result<Resolution, ConfigError> {
+    load_project_filtered(project, environment, None)
+}
+
+/// Like [`load_project`], but validates only the target sections in `only` (plus `codegen`).
+/// Passing `None` validates every section; passing `Some(&[])` skips all target file checks.
+pub fn load_project_filtered(
+    project: &Path,
+    environment: Option<&str>,
+    only: Option<&[TargetSection]>,
+) -> Result<Resolution, ConfigError> {
     let loaded = load_config(project)?;
-    resolve_project(&loaded, environment, &git_current_branch)
+    resolve_project_filtered(&loaded, environment, &git_current_branch, only)
 }
 
 /// Resolves a loaded config for one environment.
@@ -154,6 +164,16 @@ pub fn resolve_project(
     loaded: &LoadedConfig,
     environment: Option<&str>,
     branch_lookup: &dyn Fn(&Path) -> Result<GitBranch, ConfigError>,
+) -> Result<Resolution, ConfigError> {
+    resolve_project_filtered(loaded, environment, branch_lookup, None)
+}
+
+/// Like [`resolve_project`], but validates only the sections listed in `only` (plus `codegen`).
+pub fn resolve_project_filtered(
+    loaded: &LoadedConfig,
+    environment: Option<&str>,
+    branch_lookup: &dyn Fn(&Path) -> Result<GitBranch, ConfigError>,
+    only: Option<&[TargetSection]>,
 ) -> Result<Resolution, ConfigError> {
     let config = &loaded.config;
 
@@ -194,7 +214,7 @@ pub fn resolve_project(
     let TargetConfig::Experience(base) = &config.target;
     let target = merge_environment(selected, base)?;
 
-    let problems = validate_target(&target, &loaded.project_dir);
+    let problems = validate_target_filtered(&target, &loaded.project_dir, only);
     if !problems.is_empty() {
         return Err(ConfigError::Invalid {
             path: loaded.config_path.clone(),

@@ -7,7 +7,8 @@ use std::path::{Component, Path, PathBuf};
 use url::Url;
 
 use crate::config::{
-    AssetConfig, Config, ExperienceTargetConfig, OwnerConfig, PaymentsConfig, START_PLACE_LABEL,
+    AssetConfig, Config, ExperienceTargetConfig, OwnerConfig, PaymentsConfig, TargetSection,
+    START_PLACE_LABEL,
 };
 use crate::error::ConfigProblem;
 use crate::types::{AssetType, SocialLink, SocialLinkType};
@@ -52,7 +53,17 @@ pub fn validate_config(config: &Config) -> Vec<ConfigProblem> {
 /// (all missing files are reported), and asset entries stay inside the project, match at least
 /// one file and resolve to known asset types.
 pub fn validate_target(target: &ExperienceTargetConfig, project_dir: &Path) -> Vec<ConfigProblem> {
-    check_target(target, project_dir).1
+    check_target(target, project_dir, None).1
+}
+
+/// Like [`validate_target`], but only validates the sections listed in `only` (plus `codegen`).
+/// Passing `None` validates every section; passing `Some(&[])` validates only `codegen`.
+pub fn validate_target_filtered(
+    target: &ExperienceTargetConfig,
+    project_dir: &Path,
+    only: Option<&[TargetSection]>,
+) -> Vec<ConfigProblem> {
+    check_target(target, project_dir, only).1
 }
 
 /// The site a social link URL belongs to, from its host (a leading `www.` is ignored). `None`
@@ -170,8 +181,10 @@ pub(crate) struct CheckedTarget {
 pub(crate) fn check_target(
     target: &ExperienceTargetConfig,
     project_dir: &Path,
+    only: Option<&[TargetSection]>,
 ) -> (CheckedTarget, Vec<ConfigProblem>) {
     let mut problems = Vec::new();
+    let includes = |section: TargetSection| only.is_none_or(|sections| sections.contains(&section));
     let check_file = |path: &str, setting: String, problems: &mut Vec<ConfigProblem>| {
         if !project_dir.join(path).is_file() {
             problems.push(ConfigProblem::MissingFile {
@@ -182,104 +195,128 @@ pub(crate) fn check_target(
     };
 
     // Places.
-    let places = target.places.as_ref();
-    if !places.is_some_and(|places| places.contains_key(START_PLACE_LABEL)) {
-        problems.push(ConfigProblem::MissingStartPlace);
-    }
-    for (label, place) in places.into_iter().flatten() {
-        if let Some(file) = &place.file {
-            check_file(file, format!("places.{label}.file"), &mut problems);
+    if includes(TargetSection::Places) {
+        let places = target.places.as_ref();
+        if !places.is_some_and(|places| places.contains_key(START_PLACE_LABEL)) {
+            problems.push(ConfigProblem::MissingStartPlace);
+        }
+        for (label, place) in places.into_iter().flatten() {
+            if let Some(file) = &place.file {
+                check_file(file, format!("places.{label}.file"), &mut problems);
+            }
         }
     }
 
     // Icon and thumbnails.
-    if let Some(icon) = &target.icon {
-        check_file(icon, "icon".to_owned(), &mut problems);
-    }
-    for (index, thumbnail) in target.thumbnails.iter().flatten().enumerate() {
-        check_file(
-            thumbnail.file(),
-            format!("thumbnails[{index}]"),
-            &mut problems,
-        );
+    if includes(TargetSection::Experience) {
+        if let Some(icon) = &target.icon {
+            check_file(icon, "icon".to_owned(), &mut problems);
+        }
+        for (index, thumbnail) in target.thumbnails.iter().flatten().enumerate() {
+            check_file(
+                thumbnail.file(),
+                format!("thumbnails[{index}]"),
+                &mut problems,
+            );
+        }
     }
 
     // Social links.
-    let social_links = target.social_links.as_ref().map(|links| {
-        let mut by_type: BTreeMap<SocialLinkType, SocialLink> = BTreeMap::new();
-        for link in links {
-            let url = link.url.trim();
-            let parsed = match Url::parse(url) {
-                Ok(parsed) => parsed,
-                Err(error) => {
-                    problems.push(ConfigProblem::InvalidSocialLinkUrl {
+    let social_links = if includes(TargetSection::Experience) {
+        target.social_links.as_ref().map(|links| {
+            let mut by_type: BTreeMap<SocialLinkType, SocialLink> = BTreeMap::new();
+            for link in links {
+                let url = link.url.trim();
+                let parsed = match Url::parse(url) {
+                    Ok(parsed) => parsed,
+                    Err(error) => {
+                        problems.push(ConfigProblem::InvalidSocialLinkUrl {
+                            title: link.title.clone(),
+                            url: link.url.clone(),
+                            message: error.to_string(),
+                        });
+                        continue;
+                    }
+                };
+                let Some(link_type) = social_link_type_of(&parsed) else {
+                    problems.push(ConfigProblem::UnknownSocialLinkSite {
                         title: link.title.clone(),
                         url: link.url.clone(),
-                        message: error.to_string(),
+                    });
+                    continue;
+                };
+                if let Some(existing) = by_type.get(&link_type) {
+                    problems.push(ConfigProblem::DuplicateSocialLink {
+                        site: link_type.as_str().to_owned(),
+                        first_url: existing.uri.clone(),
+                        second_url: url.to_owned(),
                     });
                     continue;
                 }
-            };
-            let Some(link_type) = social_link_type_of(&parsed) else {
-                problems.push(ConfigProblem::UnknownSocialLinkSite {
-                    title: link.title.clone(),
-                    url: link.url.clone(),
-                });
-                continue;
-            };
-            if let Some(existing) = by_type.get(&link_type) {
-                problems.push(ConfigProblem::DuplicateSocialLink {
-                    site: link_type.as_str().to_owned(),
-                    first_url: existing.uri.clone(),
-                    second_url: url.to_owned(),
-                });
-                continue;
+                by_type.insert(
+                    link_type,
+                    SocialLink {
+                        title: link.title.clone(),
+                        uri: url.to_owned(),
+                    },
+                );
             }
-            by_type.insert(
-                link_type,
-                SocialLink {
-                    title: link.title.clone(),
-                    uri: url.to_owned(),
-                },
-            );
-        }
-        by_type
-    });
+            by_type
+        })
+    } else {
+        None
+    };
 
     // Products, passes, badges.
-    for (label, product) in target.products.iter().flatten() {
-        if let Some(icon) = &product.icon {
-            check_file(icon, format!("products.{label}.icon"), &mut problems);
+    if includes(TargetSection::Products) {
+        for (label, product) in target.products.iter().flatten() {
+            if let Some(icon) = &product.icon {
+                check_file(icon, format!("products.{label}.icon"), &mut problems);
+            }
         }
     }
-    for (label, pass) in target.passes.iter().flatten() {
-        if let Some(icon) = &pass.icon {
-            check_file(icon, format!("passes.{label}.icon"), &mut problems);
+    if includes(TargetSection::Passes) {
+        for (label, pass) in target.passes.iter().flatten() {
+            if let Some(icon) = &pass.icon {
+                check_file(icon, format!("passes.{label}.icon"), &mut problems);
+            }
         }
     }
-    for (label, badge) in target.badges.iter().flatten() {
-        check_file(&badge.icon, format!("badges.{label}.icon"), &mut problems);
+    if includes(TargetSection::Badges) {
+        for (label, badge) in target.badges.iter().flatten() {
+            check_file(&badge.icon, format!("badges.{label}.icon"), &mut problems);
+        }
     }
 
     // Assets.
-    let assets = expand_assets(
-        target.assets.as_deref().unwrap_or_default(),
-        project_dir,
-        &mut problems,
-    );
+    let assets = if includes(TargetSection::Assets) {
+        expand_assets(
+            target.assets.as_deref().unwrap_or_default(),
+            project_dir,
+            &mut problems,
+        )
+    } else {
+        Vec::new()
+    };
 
     // Configs, secrets, restart.
-    if let Some(file) = target.configs.as_ref().and_then(|c| c.file.as_ref()) {
-        check_file(file, "configs.file".to_owned(), &mut problems);
-    }
-    for name in target.secrets.iter().flatten().map(|(name, _)| name) {
-        if !is_valid_secret_name(name) {
-            problems.push(ConfigProblem::InvalidSecretName { name: name.clone() });
+    if includes(TargetSection::Configs) {
+        if let Some(file) = target.configs.as_ref().and_then(|c| c.file.as_ref()) {
+            check_file(file, "configs.file".to_owned(), &mut problems);
         }
     }
-    if let Some(minutes) = target.restart_servers.and_then(|r| r.bleed_off_minutes) {
-        if !(1..=60).contains(&minutes) {
-            problems.push(ConfigProblem::InvalidBleedOffMinutes { value: minutes });
+    if includes(TargetSection::Secrets) {
+        for name in target.secrets.iter().flatten().map(|(name, _)| name) {
+            if !is_valid_secret_name(name) {
+                problems.push(ConfigProblem::InvalidSecretName { name: name.clone() });
+            }
+        }
+    }
+    if includes(TargetSection::Experience) {
+        if let Some(minutes) = target.restart_servers.and_then(|r| r.bleed_off_minutes) {
+            if !(1..=60).contains(&minutes) {
+                problems.push(ConfigProblem::InvalidBleedOffMinutes { value: minutes });
+            }
         }
     }
 

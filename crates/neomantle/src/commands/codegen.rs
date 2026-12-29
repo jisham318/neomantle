@@ -9,7 +9,7 @@ use crate::cli::CodegenArgs;
 use crate::{codegen, context};
 
 pub async fn run(args: &CodegenArgs) -> anyhow::Result<Outcome> {
-    let Some(project) = context::load(&args.project)? else {
+    let Some(project) = context::load_filtered(&args.project, Some(&[]))? else {
         return Ok(Outcome::Success);
     };
     let (resources, location) = context::read_state(&project).await?;

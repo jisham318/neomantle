@@ -20,15 +20,19 @@ pub mod types;
 pub mod validate;
 
 pub use config::*;
-pub use desired::{build_desired, file_hash, process_env, sha256_hex};
+pub use desired::{build_desired, build_desired_filtered, file_hash, process_env, sha256_hex};
 pub use error::{ConfigError, ConfigProblem};
 pub use load::{
     load_config, locate_config, parse_config, ConfigLocation, LoadedConfig, CONFIG_FILE_NAMES,
 };
 pub use project::{
-    branch_matches, git_current_branch, load_project, merge_environment, resolve_project,
-    GitBranch, PaymentSource, Resolution, ResolvedProject,
+    branch_matches, git_current_branch, load_project, load_project_filtered, merge_environment,
+    resolve_project, resolve_project_filtered, GitBranch, PaymentSource, Resolution,
+    ResolvedProject,
 };
 pub use schema::json_schema;
 pub use types::ResourceData;
-pub use validate::{is_valid_secret_name, social_link_type, validate_config, validate_target};
+pub use validate::{
+    is_valid_secret_name, social_link_type, validate_config, validate_target,
+    validate_target_filtered,
+};

@@ -4,14 +4,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use neomantle_core::{resource_id, ResourceId, ResourceSpec, SINGLETON};
+use neomantle_core::{kinds, resource_id, ResourceId, ResourceSpec, SINGLETON};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::config::{
     ConfigsConfig, ExperienceConfigurationConfig, ExperienceTargetConfig, PaidAccessConfig,
     PlaceTargetConfig, PlayabilityConfig, PlayableDevice, PrivateServersConfig, ServerFillConfig,
-    START_PLACE_LABEL,
+    TargetSection, START_PLACE_LABEL,
 };
 use crate::error::ConfigError;
 use crate::project::ResolvedProject;
@@ -69,8 +69,23 @@ pub fn build_desired(
     project: &ResolvedProject,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Vec<ResourceSpec>, ConfigError> {
+    build_desired_filtered(project, env, None)
+}
+
+/// Like [`build_desired`], but only builds specs for the sections listed in `only` (so files
+/// referenced by other sections are neither validated nor hashed).
+///
+/// Dependencies on resources in unselected sections (such as `experience_singleton` or
+/// `place_start`) are still listed in `depends_on`, so the engine resolves them from the saved
+/// state.
+pub fn build_desired_filtered(
+    project: &ResolvedProject,
+    env: &dyn Fn(&str) -> Option<String>,
+    only: Option<&[TargetSection]>,
+) -> Result<Vec<ResourceSpec>, ConfigError> {
     let target = &project.target;
-    let (checked, problems) = check_target(target, &project.project_dir);
+    let includes = |section: TargetSection| only.is_none_or(|sections| sections.contains(&section));
+    let (checked, problems) = check_target(target, &project.project_dir, only);
     if !problems.is_empty() {
         return Err(ConfigError::Invalid {
             path: project.config_path.clone(),
@@ -84,273 +99,306 @@ pub fn build_desired(
         hashes: HashMap::new(),
     };
 
-    let experience = builder.push(
-        SINGLETON,
-        &ExperienceInputs {
-            group_id: project.owner.group_id(),
-        },
-        Vec::new(),
-    );
+    let experience = resource_id(kinds::EXPERIENCE, SINGLETON);
     let on_experience = || vec![experience.clone()];
 
-    // Experience settings: one Open Cloud resource, one cookie resource.
-    let settings = experience_settings(target, checked.social_links);
-    if settings != ExperienceSettingsInputs::default() {
-        builder.push(SINGLETON, &settings, on_experience());
-    }
-    let legacy_settings = experience_legacy_settings(target.configuration.as_ref());
-    if legacy_settings != ExperienceLegacySettingsInputs::default() {
-        builder.push(SINGLETON, &legacy_settings, on_experience());
+    if includes(TargetSection::Experience) {
+        builder.push(
+            SINGLETON,
+            &ExperienceInputs {
+                group_id: project.owner.group_id(),
+            },
+            Vec::new(),
+        );
+
+        // Experience settings: one Open Cloud resource, one cookie resource.
+        let settings = experience_settings(target, checked.social_links);
+        if settings != ExperienceSettingsInputs::default() {
+            builder.push(SINGLETON, &settings, on_experience());
+        }
+        let legacy_settings = experience_legacy_settings(target.configuration.as_ref());
+        if legacy_settings != ExperienceLegacySettingsInputs::default() {
+            builder.push(SINGLETON, &legacy_settings, on_experience());
+        }
     }
 
     // Places: the start place first, the others by label.
     let no_places = BTreeMap::new();
     let places = target.places.as_ref().unwrap_or(&no_places);
-    type Places<'a> = Vec<(&'a String, &'a PlaceTargetConfig)>;
-    let (start_place, other_places): (Places, Places) = places
-        .iter()
-        .partition(|(label, _)| label.as_str() == START_PLACE_LABEL);
-
     let mut place_ids: BTreeMap<&str, ResourceId> = BTreeMap::new();
-    for (label, place) in start_place.iter().chain(&other_places) {
-        let place_id = builder.push(
-            label,
-            &PlaceInputs {
-                is_start: label.as_str() == START_PLACE_LABEL,
-            },
-            on_experience(),
-        );
-        let on_place = || vec![experience.clone(), place_id.clone()];
-
-        if let Some(configuration) = &place.configuration {
-            let settings = PlaceSettingsInputs {
-                name: configuration.name.clone(),
-                description: configuration.description.clone(),
-                max_player_count: configuration.max_player_count,
-            };
-            if settings != PlaceSettingsInputs::default() {
-                builder.push(label, &settings, on_place());
-            }
-
-            let (social_slot_type, custom_social_slots_count) = match configuration.server_fill {
-                None => (None, None),
-                Some(ServerFillConfig::RobloxOptimized) => (Some(SocialSlotType::Automatic), None),
-                Some(ServerFillConfig::Maximum) => (Some(SocialSlotType::Empty), None),
-                Some(ServerFillConfig::ReservedSlots(count)) => {
-                    (Some(SocialSlotType::Custom), Some(count))
-                }
-            };
-            let legacy_settings = PlaceLegacySettingsInputs {
-                allow_copying: configuration.allow_copying,
-                social_slot_type,
-                custom_social_slots_count,
-            };
-            if legacy_settings != PlaceLegacySettingsInputs::default() {
-                builder.push(label, &legacy_settings, on_place());
-            }
-        }
-        place_ids.insert(label.as_str(), place_id);
-    }
-
-    // Place files: the start place is published after every other place, so players are never
-    // teleported from a new start place into an older build of another place.
     let mut place_files: Vec<ResourceId> = Vec::new();
-    let mut other_place_files: Vec<ResourceId> = Vec::new();
-    for (label, place) in other_places.iter().chain(&start_place) {
-        let (Some(file), Some(place_id)) = (&place.file, place_ids.get(label.as_str())) else {
-            continue;
-        };
-        let (file_path, file_hash) = builder.hashed_file(file)?;
-        let is_start = label.as_str() == START_PLACE_LABEL;
-        let id = builder.push_ordered(
-            label,
-            &PlaceFileInputs {
-                file_path,
-                file_hash: Some(file_hash),
-                version_type: place.version_type.unwrap_or_default(),
-            },
-            vec![experience.clone(), place_id.clone()],
-            if is_start {
-                other_place_files.clone()
-            } else {
-                Vec::new()
-            },
-        );
-        if !is_start {
-            other_place_files.push(id.clone());
+
+    if includes(TargetSection::Places) {
+        type Places<'a> = Vec<(&'a String, &'a PlaceTargetConfig)>;
+        let (start_place, other_places): (Places, Places) = places
+            .iter()
+            .partition(|(label, _)| label.as_str() == START_PLACE_LABEL);
+
+        for (label, place) in start_place.iter().chain(&other_places) {
+            let place_id = builder.push(
+                label,
+                &PlaceInputs {
+                    is_start: label.as_str() == START_PLACE_LABEL,
+                },
+                on_experience(),
+            );
+            let on_place = || vec![experience.clone(), place_id.clone()];
+
+            if let Some(configuration) = &place.configuration {
+                let settings = PlaceSettingsInputs {
+                    name: configuration.name.clone(),
+                    description: configuration.description.clone(),
+                    max_player_count: configuration.max_player_count,
+                };
+                if settings != PlaceSettingsInputs::default() {
+                    builder.push(label, &settings, on_place());
+                }
+
+                let (social_slot_type, custom_social_slots_count) = match configuration.server_fill
+                {
+                    None => (None, None),
+                    Some(ServerFillConfig::RobloxOptimized) => {
+                        (Some(SocialSlotType::Automatic), None)
+                    }
+                    Some(ServerFillConfig::Maximum) => (Some(SocialSlotType::Empty), None),
+                    Some(ServerFillConfig::ReservedSlots(count)) => {
+                        (Some(SocialSlotType::Custom), Some(count))
+                    }
+                };
+                let legacy_settings = PlaceLegacySettingsInputs {
+                    allow_copying: configuration.allow_copying,
+                    social_slot_type,
+                    custom_social_slots_count,
+                };
+                if legacy_settings != PlaceLegacySettingsInputs::default() {
+                    builder.push(label, &legacy_settings, on_place());
+                }
+            }
+            place_ids.insert(label.as_str(), place_id);
         }
-        place_files.push(id);
+
+        // Place files: the start place is published after every other place, so players are never
+        // teleported from a new start place into an older build of another place.
+        let mut other_place_files: Vec<ResourceId> = Vec::new();
+        for (label, place) in other_places.iter().chain(&start_place) {
+            let (Some(file), Some(place_id)) = (&place.file, place_ids.get(label.as_str())) else {
+                continue;
+            };
+            let (file_path, file_hash) = builder.hashed_file(file)?;
+            let is_start = label.as_str() == START_PLACE_LABEL;
+            let id = builder.push_ordered(
+                label,
+                &PlaceFileInputs {
+                    file_path,
+                    file_hash: Some(file_hash),
+                    version_type: place.version_type.unwrap_or_default(),
+                },
+                vec![experience.clone(), place_id.clone()],
+                if is_start {
+                    other_place_files.clone()
+                } else {
+                    Vec::new()
+                },
+            );
+            if !is_start {
+                other_place_files.push(id.clone());
+            }
+            place_files.push(id);
+        }
     }
 
     // Icon and thumbnails are metadata of the start place's asset.
-    let on_start_place = || {
-        let mut ids = vec![experience.clone()];
-        ids.extend(place_ids.get(START_PLACE_LABEL).cloned());
-        ids
-    };
-    if let Some(icon) = &target.icon {
-        let (file_path, file_hash) = builder.hashed_file(icon)?;
-        builder.push(
-            SINGLETON,
-            &ExperienceIconInputs {
-                file_path,
-                file_hash: Some(file_hash),
-            },
-            on_start_place(),
-        );
-    }
-    if let Some(thumbnails) = &target.thumbnails {
-        let mut inputs = ExperienceThumbnailsInputs::default();
-        for thumbnail in thumbnails {
-            let (file_path, file_hash) = builder.hashed_file(thumbnail.file())?;
-            inputs.thumbnails.push(ThumbnailInput {
-                file_path,
-                file_hash: Some(file_hash),
-                alt_text: thumbnail.alt_text().map(str::to_owned),
-            });
+    if includes(TargetSection::Experience) {
+        let on_start_place = || {
+            let mut ids = vec![experience.clone()];
+            if let Some(id) = place_ids.get(START_PLACE_LABEL) {
+                ids.push(id.clone());
+            } else if places.contains_key(START_PLACE_LABEL) {
+                ids.push(resource_id(kinds::PLACE, START_PLACE_LABEL));
+            }
+            ids
+        };
+        if let Some(icon) = &target.icon {
+            let (file_path, file_hash) = builder.hashed_file(icon)?;
+            builder.push(
+                SINGLETON,
+                &ExperienceIconInputs {
+                    file_path,
+                    file_hash: Some(file_hash),
+                },
+                on_start_place(),
+            );
         }
-        builder.push(SINGLETON, &inputs, on_start_place());
+        if let Some(thumbnails) = &target.thumbnails {
+            let mut inputs = ExperienceThumbnailsInputs::default();
+            for thumbnail in thumbnails {
+                let (file_path, file_hash) = builder.hashed_file(thumbnail.file())?;
+                inputs.thumbnails.push(ThumbnailInput {
+                    file_path,
+                    file_hash: Some(file_hash),
+                    alt_text: thumbnail.alt_text().map(str::to_owned),
+                });
+            }
+            builder.push(SINGLETON, &inputs, on_start_place());
+        }
     }
 
     // Monetization and badges.
-    for (label, pass) in target.passes.iter().flatten() {
-        let (icon_file_path, icon_file_hash) = builder.optional_hashed_file(pass.icon.as_ref())?;
-        builder.push(
-            label,
-            &GamePassInputs {
-                name: pass.name.clone(),
-                description: pass.description.clone(),
-                price: pass.price,
-                managed_pricing: pass.managed_pricing,
-                icon_file_path,
-                icon_file_hash,
-            },
-            on_experience(),
-        );
-    }
-    for (label, product) in target.products.iter().flatten() {
-        let (icon_file_path, icon_file_hash) =
-            builder.optional_hashed_file(product.icon.as_ref())?;
-        builder.push(
-            label,
-            &DeveloperProductInputs {
-                name: product.name.clone(),
-                description: product.description.clone(),
-                price: product.price,
-                managed_pricing: product.managed_pricing,
-                icon_file_path,
-                icon_file_hash,
-            },
-            on_experience(),
-        );
-    }
-    for (label, badge) in target.badges.iter().flatten() {
-        let (icon_file_path, icon_file_hash) = builder.hashed_file(&badge.icon)?;
-        builder.push(
-            label,
-            &BadgeInputs {
-                name: badge.name.clone(),
-                description: badge.description.clone(),
-                enabled: badge.enabled,
-                icon_file_path: Some(icon_file_path),
-                icon_file_hash: Some(icon_file_hash),
-            },
-            on_experience(),
-        );
-    }
-
-    // Assets belong to the creator, not the experience, so they have no dependencies. Aliases
-    // live in the experience.
-    for asset in &checked.assets {
-        let (file_path, file_hash) = builder.hashed_file(&asset.file_path)?;
-        let asset_id = builder.push(
-            &asset.file_path,
-            &AssetInputs {
-                file_path,
-                file_hash: Some(file_hash),
-                asset_type: asset.asset_type,
-                name: asset.name.clone(),
-            },
-            Vec::new(),
-        );
-        if let Some(alias) = &asset.alias {
+    if includes(TargetSection::Passes) {
+        for (label, pass) in target.passes.iter().flatten() {
+            let (icon_file_path, icon_file_hash) =
+                builder.optional_hashed_file(pass.icon.as_ref())?;
             builder.push(
-                &asset.file_path,
-                &AssetAliasInputs {
-                    name: alias.clone(),
+                label,
+                &GamePassInputs {
+                    name: pass.name.clone(),
+                    description: pass.description.clone(),
+                    price: pass.price,
+                    managed_pricing: pass.managed_pricing,
+                    icon_file_path,
+                    icon_file_hash,
                 },
-                vec![experience.clone(), asset_id],
+                on_experience(),
+            );
+        }
+    }
+    if includes(TargetSection::Products) {
+        for (label, product) in target.products.iter().flatten() {
+            let (icon_file_path, icon_file_hash) =
+                builder.optional_hashed_file(product.icon.as_ref())?;
+            builder.push(
+                label,
+                &DeveloperProductInputs {
+                    name: product.name.clone(),
+                    description: product.description.clone(),
+                    price: product.price,
+                    managed_pricing: product.managed_pricing,
+                    icon_file_path,
+                    icon_file_hash,
+                },
+                on_experience(),
+            );
+        }
+    }
+    if includes(TargetSection::Badges) {
+        for (label, badge) in target.badges.iter().flatten() {
+            let (icon_file_path, icon_file_hash) = builder.hashed_file(&badge.icon)?;
+            builder.push(
+                label,
+                &BadgeInputs {
+                    name: badge.name.clone(),
+                    description: badge.description.clone(),
+                    enabled: badge.enabled,
+                    icon_file_path: Some(icon_file_path),
+                    icon_file_hash: Some(icon_file_hash),
+                },
+                on_experience(),
             );
         }
     }
 
-    for (label, notification) in target.notifications.iter().flatten() {
-        builder.push(
-            label,
-            &NotificationInputs {
-                name: notification.name.clone().unwrap_or_else(|| label.clone()),
-                content: notification.content.clone(),
-            },
-            on_experience(),
-        );
+    // Assets belong to the creator, not the experience, so they have no dependencies. Aliases
+    // live in the experience.
+    if includes(TargetSection::Assets) {
+        for asset in &checked.assets {
+            let (file_path, file_hash) = builder.hashed_file(&asset.file_path)?;
+            let asset_id = builder.push(
+                &asset.file_path,
+                &AssetInputs {
+                    file_path,
+                    file_hash: Some(file_hash),
+                    asset_type: asset.asset_type,
+                    name: asset.name.clone(),
+                },
+                Vec::new(),
+            );
+            if let Some(alias) = &asset.alias {
+                builder.push(
+                    &asset.file_path,
+                    &AssetAliasInputs {
+                        name: alias.clone(),
+                    },
+                    vec![experience.clone(), asset_id],
+                );
+            }
+        }
     }
 
-    if let Some(configs) = &target.configs {
-        let inputs = ConfigInputs {
-            repository: CONFIG_REPOSITORY.to_owned(),
-            mode: configs.mode.unwrap_or_default(),
-            strategy: configs.strategy.unwrap_or_default(),
-            entries: config_entries(configs, &project.project_dir)?,
-        };
-        builder.push(SINGLETON, &inputs, on_experience());
+    if includes(TargetSection::Notifications) {
+        for (label, notification) in target.notifications.iter().flatten() {
+            builder.push(
+                label,
+                &NotificationInputs {
+                    name: notification.name.clone().unwrap_or_else(|| label.clone()),
+                    content: notification.content.clone(),
+                },
+                on_experience(),
+            );
+        }
     }
 
-    for (name, secret) in target.secrets.iter().flatten() {
-        let env_name = secret.env.clone().unwrap_or_else(|| name.clone());
-        // Only the hash of the value ever leaves this function.
-        let value_hash = env(&env_name)
-            .filter(|value| !value.is_empty())
-            .map(|value| sha256_hex(value.as_bytes()));
-        builder.push(
-            name,
-            &SecretInputs {
-                name: name.clone(),
-                env: env_name,
-                value_hash,
-                domain: secret.domain.clone(),
-            },
-            on_experience(),
-        );
+    if includes(TargetSection::Configs) {
+        if let Some(configs) = &target.configs {
+            let inputs = ConfigInputs {
+                repository: CONFIG_REPOSITORY.to_owned(),
+                mode: configs.mode.unwrap_or_default(),
+                strategy: configs.strategy.unwrap_or_default(),
+                entries: config_entries(configs, &project.project_dir)?,
+            };
+            builder.push(SINGLETON, &inputs, on_experience());
+        }
+    }
+
+    if includes(TargetSection::Secrets) {
+        for (name, secret) in target.secrets.iter().flatten() {
+            let env_name = secret.env.clone().unwrap_or_else(|| name.clone());
+            // Only the hash of the value ever leaves this function.
+            let value_hash = env(&env_name)
+                .filter(|value| !value.is_empty())
+                .map(|value| sha256_hex(value.as_bytes()));
+            builder.push(
+                name,
+                &SecretInputs {
+                    name: name.clone(),
+                    env: env_name,
+                    value_hash,
+                    domain: secret.domain.clone(),
+                },
+                on_experience(),
+            );
+        }
     }
 
     // Last: by now the place files, settings and everything else are in place.
     // Playability also carries the friends-only intent: the activation provider can read the
     // current privacy without a cookie, so a public experience stays cookie-free.
-    let playability = target.configuration.as_ref().and_then(|c| c.playability);
-    if let Some(playability) = playability {
-        let inputs = match playability {
-            PlayabilityConfig::Public => ExperienceActivationInputs {
-                is_active: true,
-                friends_only: Some(false),
-            },
-            PlayabilityConfig::Friends => ExperienceActivationInputs {
-                is_active: true,
-                friends_only: Some(true),
-            },
-            PlayabilityConfig::Private => ExperienceActivationInputs {
-                is_active: false,
-                friends_only: None,
-            },
-        };
-        // Going live waits for every place file: when a publish fails the engine skips what is
-        // ordered after it, so an experience never opens to players with the previous build.
-        // Taking an experience offline must not wait for (or be skipped with) a publish.
-        let after_place_files = if inputs.is_active {
-            place_files
-        } else {
-            Vec::new()
-        };
-        builder.push_ordered(SINGLETON, &inputs, on_experience(), after_place_files);
+    if includes(TargetSection::Experience) {
+        let playability = target.configuration.as_ref().and_then(|c| c.playability);
+        if let Some(playability) = playability {
+            let inputs = match playability {
+                PlayabilityConfig::Public => ExperienceActivationInputs {
+                    is_active: true,
+                    friends_only: Some(false),
+                },
+                PlayabilityConfig::Friends => ExperienceActivationInputs {
+                    is_active: true,
+                    friends_only: Some(true),
+                },
+                PlayabilityConfig::Private => ExperienceActivationInputs {
+                    is_active: false,
+                    friends_only: None,
+                },
+            };
+            // Going live waits for every place file: when a publish fails the engine skips what is
+            // ordered after it, so an experience never opens to players with the previous build.
+            // Taking an experience offline must not wait for (or be skipped with) a publish.
+            let after_place_files = if inputs.is_active {
+                place_files
+            } else {
+                Vec::new()
+            };
+            builder.push_ordered(SINGLETON, &inputs, on_experience(), after_place_files);
+        }
     }
 
     Ok(builder.specs)

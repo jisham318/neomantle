@@ -1,12 +1,13 @@
 //! What every command starts with: the resolved project, its state backend, the provider.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use anyhow::Context;
 use neomantle_api::RobloxClient;
 use neomantle_config::{
-    build_desired, load_project, process_env, RemoteStateConfig, Resolution, ResolvedProject,
-    StateConfig,
+    build_desired_filtered, load_project_filtered, process_env, RemoteStateConfig, Resolution,
+    ResolvedProject, StateConfig, TargetSection,
 };
 use neomantle_core::{kinds, resource_id, ResourceSpec, ResourceState, SINGLETON};
 use neomantle_engine::{LocalBackend, S3Backend, S3Config, StateBackend, StateSession};
@@ -19,7 +20,15 @@ use crate::term;
 /// Loads the config and resolves the environment. `None` means no environment matches the
 /// current branch: that was reported, and the command has nothing to do (exit 0).
 pub fn load(args: &ProjectArgs) -> anyhow::Result<Option<ResolvedProject>> {
-    match load_project(&args.project, args.environment.as_deref())? {
+    load_filtered(args, None)
+}
+
+/// Like [`load`], but validates only the target sections in `only` (plus `codegen`).
+pub fn load_filtered(
+    args: &ProjectArgs,
+    only: Option<&[TargetSection]>,
+) -> anyhow::Result<Option<ResolvedProject>> {
+    match load_project_filtered(&args.project, args.environment.as_deref(), only)? {
         Resolution::Resolved(project) => {
             term::note(&format!(
                 "Project {} (environment {})",
@@ -80,7 +89,23 @@ pub async fn open_session(project: &ResolvedProject) -> anyhow::Result<StateSess
 
 /// The resources the config asks for. Hashes every file the config references.
 pub fn desired(project: &ResolvedProject) -> anyhow::Result<Vec<ResourceSpec>> {
-    Ok(build_desired(project, &process_env)?)
+    desired_filtered(project, None)
+}
+
+/// Like [`desired`], but only builds specs for the sections in `only`.
+pub fn desired_filtered(
+    project: &ResolvedProject,
+    only: Option<&[TargetSection]>,
+) -> anyhow::Result<Vec<ResourceSpec>> {
+    Ok(build_desired_filtered(project, &process_env, only)?)
+}
+
+/// The `neomantle_core::kinds` constants belonging to the given target sections.
+pub fn allowed_kinds(sections: &[TargetSection]) -> HashSet<&'static str> {
+    sections
+        .iter()
+        .flat_map(|section| section.resource_kinds().iter().copied())
+        .collect()
 }
 
 /// The credentials found for a project, and the client and provider built on them.

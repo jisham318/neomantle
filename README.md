@@ -169,9 +169,10 @@ given.
 ## Commands
 
 ```
-neomantle deploy   [PROJECT] [-e ENV] [--allow-purchases] [--create-experience] [--dry-run]
-                   [--restart | --no-restart]
-neomantle plan     [PROJECT] [-e ENV] [--refresh] [--format text|json|yaml] [-o FILE]
+neomantle deploy   [PROJECT] [-e ENV] [--only SECTION]... [--allow-purchases] [--create-experience]
+                   [--dry-run] [--restart | --no-restart]
+neomantle plan     [PROJECT] [-e ENV] [--only SECTION]... [--refresh] [--format text|json|yaml]
+                   [-o FILE]
 neomantle destroy  [PROJECT] [-e ENV] [--yes]
 neomantle import   [PROJECT] [-e ENV] --experience-id <ID> [--place <label>=<ID>]...
                    [--assume-files-current] [--force]
@@ -188,8 +189,8 @@ neomantle schema
 
 | Command | What it does |
 |---|---|
-| `deploy` | Applies the plan. `--create-experience` allows it to create a brand-new experience, which it otherwise refuses to do (an existing experience is adopted with `import`). `--dry-run` stops after the plan and the credential check (exit 1 if the deploy would be refused for lack of a credential; a new experience it would create is only warned about). After a fully successful deploy it restarts servers as `restartServers` says (`--restart` and `--no-restart` override that); a deploy whose restart could not be done for lack of a credential is refused up front. With `tagCommit: true` it tags the commit `<place label>-v<version>` for every place it published and pushes those tags; a git failure there is a warning, not a failed deploy. |
-| `plan` (alias `diff`) | Shows what a deploy would change, and warns when that deploy would create a new experience. Changes nothing and needs no credentials. `--refresh` first re-reads the deployed resources from Roblox, in memory only. `--format json` or `yaml` prints the plan and the credential check of each action to stdout. |
+| `deploy` | Applies the plan. `--only <SECTION>...` (repeatable or comma-separated: `experience`, `places`, `passes`, `products`, `badges`, `assets`, `notifications`, `configs`, `secrets`) scopes the deploy to those resource sections, leaving other resources in state untouched and skipping file checks for unrelated sections (so e.g. `neomantle deploy -e production --only products,passes` works without building `.rbxl` place files). `--create-experience` allows it to create a brand-new experience, which it otherwise refuses to do (an existing experience is adopted with `import`). `--dry-run` stops after the plan and the credential check (exit 1 if the deploy would be refused for lack of a credential; a new experience it would create is only warned about). After a fully successful deploy it restarts servers as `restartServers` says (`--restart` and `--no-restart` override that); a deploy whose restart could not be done for lack of a credential is refused up front. With `tagCommit: true` it tags the commit `<place label>-v<version>` for every place it published and pushes those tags; a git failure there is a warning, not a failed deploy. |
+| `plan` (alias `diff`) | Shows what a deploy would change, and warns when that deploy would create a new experience. Accepts `--only <SECTION>...` to scope the plan to specific resource sections. Changes nothing and needs no credentials. `--refresh` first re-reads the deployed resources from Roblox, in memory only. `--format json` or `yaml` prints the plan and the credential check of each action to stdout. |
 | `destroy` | Deletes what can be deleted and retires the rest: passes and products are taken off sale, badges disabled, the experience deactivated (when a credential allows it; otherwise it is left as it is). Roblox cannot delete an experience. Asks for confirmation; without a terminal it needs `--yes`. |
 | `import` | Adopts an existing experience into the state. See the quick start. |
 | `refresh` | Re-reads the resources in the state from Roblox and saves what differs, so the next plan shows changes made outside neomantle. |

@@ -156,7 +156,23 @@ pub fn plan(
     state: &[ResourceState],
     provider: &dyn Provider,
 ) -> Result<Plan, EngineError> {
-    let order = graph::sort_desired(desired)?;
+    plan_filtered(desired, state, provider, None)
+}
+
+/// Like [`plan`], but when `only_kinds` is `Some`, dependencies on unselected resources are
+/// resolved from `state`, and only state entries whose `kind` is in `only_kinds` are considered
+/// for deletion.
+pub fn plan_filtered(
+    desired: &[ResourceSpec],
+    state: &[ResourceState],
+    provider: &dyn Provider,
+    only_kinds: Option<&HashSet<&str>>,
+) -> Result<Plan, EngineError> {
+    let order = if only_kinds.is_some() {
+        graph::sort_desired_with_state(desired, state)?
+    } else {
+        graph::sort_desired(desired)?
+    };
 
     let mut previous: HashMap<&str, &ResourceState> = HashMap::with_capacity(state.len());
     for entry in state {
@@ -207,7 +223,11 @@ pub fn plan(
                         }
                     };
                     changing.push(dep);
-                    replace |= kinds.get(dep.as_str()).is_some_and(|dep_kind| {
+                    let dep_kind = kinds
+                        .get(dep.as_str())
+                        .copied()
+                        .or_else(|| previous.get(dep.as_str()).map(|entry| entry.kind.as_str()));
+                    replace |= dep_kind.is_some_and(|dep_kind| {
                         provider.replace_on_dependency_change(&spec.kind, dep_kind, before, next)
                     });
                 }
@@ -253,7 +273,10 @@ pub fn plan(
         });
     }
 
-    for index in delete_order(state, |entry| !kinds.contains_key(entry.id.as_str())) {
+    for index in delete_order(state, |entry| {
+        !kinds.contains_key(entry.id.as_str())
+            && only_kinds.is_none_or(|allowed| allowed.contains(entry.kind.as_str()))
+    }) {
         let entry = &state[index];
         actions.push(PlannedAction {
             id: entry.id.clone(),

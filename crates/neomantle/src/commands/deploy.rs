@@ -1,9 +1,9 @@
 //! `neomantle deploy`: plan, check credentials, apply, then the post-deploy actions.
 
 use neomantle_api::RobloxClient;
-use neomantle_config::ResolvedProject;
+use neomantle_config::{ResolvedProject, TargetSection};
 use neomantle_core::{AuthRequirement, ResourceSpec, ResourceState};
-use neomantle_engine::{apply, ApplyReport, Plan};
+use neomantle_engine::{apply_filtered, ApplyReport, Plan};
 use neomantle_roblox::{check_auth, AuthCheck};
 
 use super::plan::{new_experience_warning, plan_text};
@@ -179,10 +179,14 @@ async fn restart_after(
 }
 
 pub async fn run(args: &DeployArgs) -> anyhow::Result<Outcome> {
-    let Some(project) = context::load(&args.project)? else {
+    let sections: Vec<TargetSection> = args.only.iter().copied().map(Into::into).collect();
+    let only = (!sections.is_empty()).then_some(sections.as_slice());
+    let only_kinds = only.map(context::allowed_kinds);
+
+    let Some(project) = context::load_filtered(&args.project, only)? else {
         return Ok(Outcome::Success);
     };
-    let desired = context::desired(&project)?;
+    let desired = context::desired_filtered(&project, only)?;
     let roblox = context::connect(&project, args.allow_purchases)?;
     let restart_flag = RestartOverride::from_flags(args.restart, args.no_restart);
 
@@ -197,7 +201,12 @@ pub async fn run(args: &DeployArgs) -> anyhow::Result<Outcome> {
         None => context::read_state(&project).await?.0,
     };
 
-    let plan = neomantle_engine::plan(&desired, &resources, &roblox.provider)?;
+    let plan = neomantle_engine::plan_filtered(
+        &desired,
+        &resources,
+        &roblox.provider,
+        only_kinds.as_ref(),
+    )?;
     let auth = auth::check_plan(
         &roblox.client,
         &plan,
@@ -272,11 +281,12 @@ pub async fn run(args: &DeployArgs) -> anyhow::Result<Outcome> {
     // From here until the state is saved, Ctrl-C lets the operation in flight finish and be
     // recorded instead of dropping it (see `crate::interrupt`).
     let armed = interrupt::signal().arm();
-    let report = apply(
+    let report = apply_filtered(
         &desired,
         &mut resources,
         &roblox.provider,
         &mut session.observe(&mut progress),
+        only_kinds.as_ref(),
     )
     .await;
     let saved = finish_session(session).await;

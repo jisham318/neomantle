@@ -78,10 +78,46 @@ pub enum Command {
     Schema,
 }
 
+/// Resource sections accepted by `--only` on `deploy` and `plan`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum TargetSectionArg {
+    Experience,
+    Places,
+    Passes,
+    Products,
+    Badges,
+    Assets,
+    Notifications,
+    Configs,
+    Secrets,
+}
+
+impl From<TargetSectionArg> for neomantle_config::TargetSection {
+    fn from(value: TargetSectionArg) -> Self {
+        match value {
+            TargetSectionArg::Experience => neomantle_config::TargetSection::Experience,
+            TargetSectionArg::Places => neomantle_config::TargetSection::Places,
+            TargetSectionArg::Passes => neomantle_config::TargetSection::Passes,
+            TargetSectionArg::Products => neomantle_config::TargetSection::Products,
+            TargetSectionArg::Badges => neomantle_config::TargetSection::Badges,
+            TargetSectionArg::Assets => neomantle_config::TargetSection::Assets,
+            TargetSectionArg::Notifications => neomantle_config::TargetSection::Notifications,
+            TargetSectionArg::Configs => neomantle_config::TargetSection::Configs,
+            TargetSectionArg::Secrets => neomantle_config::TargetSection::Secrets,
+        }
+    }
+}
+
 #[derive(Debug, Args)]
 pub struct DeployArgs {
     #[command(flatten)]
     pub project: ProjectArgs,
+
+    /// Limit the deploy to these resource sections (repeatable, or comma-separated). Other
+    /// sections are left untouched and their files (such as place `.rbxl` files) do not need
+    /// to exist on disk
+    #[arg(long, value_enum, value_delimiter = ',')]
+    pub only: Vec<TargetSectionArg>,
 
     /// Allow operations that cost Robux
     #[arg(long)]
@@ -117,6 +153,12 @@ pub enum PlanFormat {
 pub struct PlanArgs {
     #[command(flatten)]
     pub project: ProjectArgs,
+
+    /// Limit the plan to these resource sections (repeatable, or comma-separated). Other
+    /// sections are left untouched and their files (such as place `.rbxl` files) do not need
+    /// to exist on disk
+    #[arg(long, value_enum, value_delimiter = ',')]
+    pub only: Vec<TargetSectionArg>,
 
     /// Re-read the state from Roblox first (in memory only; the state file is not changed)
     #[arg(long)]
@@ -488,5 +530,37 @@ mod tests {
             ]
         );
         assert_eq!(args.output, Some(PathBuf::from("src/ids.luau")));
+    }
+
+    #[test]
+    fn deploy_and_plan_parse_only_sections() {
+        let cli = Cli::try_parse_from([
+            "neomantle",
+            "deploy",
+            "-e",
+            "production",
+            "--only",
+            "products,passes",
+            "--only",
+            "configs",
+        ])
+        .unwrap();
+        let Command::Deploy(args) = cli.command else {
+            panic!("expected deploy");
+        };
+        assert_eq!(
+            args.only,
+            vec![
+                TargetSectionArg::Products,
+                TargetSectionArg::Passes,
+                TargetSectionArg::Configs,
+            ]
+        );
+
+        let cli = Cli::try_parse_from(["neomantle", "plan", "--only", "products"]).unwrap();
+        let Command::Plan(args) = cli.command else {
+            panic!("expected plan");
+        };
+        assert_eq!(args.only, vec![TargetSectionArg::Products]);
     }
 }

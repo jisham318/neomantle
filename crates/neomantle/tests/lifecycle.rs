@@ -2239,3 +2239,158 @@ target:
     assert_eq!(imported_dts, dts);
     assert_eq!(imported_json, json_val);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deploy_only_products_and_passes_skips_missing_place_and_config_files() {
+    let fake = FakeRoblox::start(World::new().with_key(KEY, ALL_SCOPES).with_cookie(COOKIE)).await;
+    let initial_config = r#"
+auth:
+  apiKeyEnv: LIFECYCLE_API_KEY
+  cookieEnv: LIFECYCLE_COOKIE
+
+environments:
+  - label: production
+
+target:
+  experience:
+    places:
+      start:
+        file: build/game.rbxl
+    configs:
+      mode: seed
+      file: build/live-config.json
+    products:
+      gems100:
+        name: 100 Gems
+        price: 99
+    passes:
+      vip:
+        name: VIP
+        price: 499
+    codegen:
+      - path: src/ids.luau
+        dts: true
+"#;
+    let project = Project::new(initial_config);
+    project.write("build/game.rbxl", b"place-v1");
+    project.write("build/live-config.json", r#"{"flag": true}"#);
+    let cli = Cli::new(&fake, &project, "production").with_cookie();
+
+    cli.run(&["deploy", "--create-experience"]).assert_code(0);
+    let start_place_file_before = project.resource("production", "placeFile_start");
+    let config_before = project.resource("production", "config_singleton");
+    let vip_before = project.resource("production", "gamePass_vip");
+
+    // Simulate a clean checkout where build outputs haven't been generated yet.
+    std::fs::remove_file(project.path().join("build/game.rbxl")).unwrap();
+    std::fs::remove_file(project.path().join("build/live-config.json")).unwrap();
+
+    // Add a new product and pass, update vip price, and remove gems100.
+    project.write(
+        "neomantle.yml",
+        r#"
+auth:
+  apiKeyEnv: LIFECYCLE_API_KEY
+  cookieEnv: LIFECYCLE_COOKIE
+
+environments:
+  - label: production
+
+target:
+  experience:
+    places:
+      start:
+        file: build/game.rbxl
+    configs:
+      mode: seed
+      file: build/live-config.json
+    products:
+      gems500:
+        name: 500 Gems
+        price: 399
+    passes:
+      vip:
+        name: VIP
+        price: 599
+      pro:
+        name: Pro Pass
+        price: 249
+    codegen:
+      - path: src/ids.luau
+        dts: true
+"#,
+    );
+
+    // Plan with --only products,passes works without build/game.rbxl or build/live-config.json.
+    cli.run(&["plan", "--only", "products,passes"])
+        .assert_code(0)
+        .assert_stderr("+ developerProduct_gems500")
+        .assert_stderr("+ gamePass_pro")
+        .assert_stderr("~ gamePass_vip")
+        .assert_stderr("- developerProduct_gems100")
+        .assert_no_mutations();
+
+    // Deploy with --only products,passes applies only monetization changes, leaves places/configs
+    // untouched in state, and regenerates codegen files with the new IDs.
+    cli.run(&["deploy", "--only", "products,passes"])
+        .assert_code(0);
+
+    let resources = project.resources("production");
+    assert_eq!(resources["placeFile_start"], start_place_file_before);
+    assert_eq!(resources["config_singleton"], config_before);
+    assert!(resources.contains_key("experience_singleton"));
+    assert!(resources.contains_key("place_start"));
+    assert!(!resources.contains_key("developerProduct_gems100"));
+    assert!(resources.contains_key("developerProduct_gems500"));
+    assert!(resources.contains_key("gamePass_pro"));
+    assert_eq!(
+        resources["gamePass_vip"]["outputs"]["gamePassId"],
+        vip_before["outputs"]["gamePassId"]
+    );
+    assert_eq!(resources["gamePass_vip"]["inputs"]["price"], json!(599));
+
+    let gems500_id = resources["developerProduct_gems500"]["outputs"]["productId"]
+        .as_u64()
+        .expect("gems500 productId");
+    let pro_id = resources["gamePass_pro"]["outputs"]["gamePassId"]
+        .as_u64()
+        .expect("pro gamePassId");
+    let luau = std::fs::read_to_string(project.path().join("src/ids.luau")).unwrap();
+    assert!(luau.contains(&format!("gems500 = {gems500_id},")), "{luau}");
+    assert!(luau.contains(&format!("pro = {pro_id},")), "{luau}");
+    assert!(!luau.contains("gems100 ="), "{luau}");
+
+    // Standalone `neomantle codegen` also works without build/game.rbxl or build/live-config.json.
+    cli.run(&["codegen"]).assert_code(0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deploy_only_products_requires_existing_experience_in_state() {
+    let fake = FakeRoblox::start(World::new().with_key(KEY, ALL_SCOPES)).await;
+    let project = Project::new(
+        r#"
+auth:
+  apiKeyEnv: LIFECYCLE_API_KEY
+
+environments:
+  - label: production
+
+target:
+  experience:
+    places:
+      start:
+        file: build/missing.rbxl
+    products:
+      gems100:
+        name: 100 Gems
+        price: 99
+"#,
+    );
+    let cli = Cli::new(&fake, &project, "production");
+
+    // No state exists yet, so experience_singleton is missing.
+    cli.run(&["deploy", "--only", "products"])
+        .assert_code(1)
+        .assert_stderr("experience_singleton")
+        .assert_no_mutations();
+}

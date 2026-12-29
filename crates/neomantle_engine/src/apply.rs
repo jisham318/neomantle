@@ -22,7 +22,7 @@ use crate::diff::values_equal;
 use crate::error::provider_error_text;
 use crate::graph;
 use crate::observer::{ApplyObserver, OperationEvent};
-use crate::plan::{delete_order, plan, ActionKind};
+use crate::plan::{delete_order, plan_filtered, ActionKind};
 use crate::report::{ApplyReport, Operation, ResourceReport, ResourceResult};
 
 /// The observer and the report of one engine run.
@@ -282,15 +282,34 @@ pub async fn apply(
     provider: &dyn Provider,
     observer: &mut dyn ApplyObserver,
 ) -> ApplyReport {
+    apply_filtered(desired, state, provider, observer, None).await
+}
+
+/// Like [`apply`], but scoped to `only_kinds` when `Some`: dependencies on unselected resources
+/// are resolved from `state`, and state entries whose `kind` is not in `only_kinds` are left
+/// untouched.
+pub async fn apply_filtered(
+    desired: &[ResourceSpec],
+    state: &mut Vec<ResourceState>,
+    provider: &dyn Provider,
+    observer: &mut dyn ApplyObserver,
+    only_kinds: Option<&HashSet<&str>>,
+) -> ApplyReport {
     let mut run = Run::new(observer);
-    let (planned, order) =
-        match plan(desired, state, provider).and_then(|p| Ok((p, graph::sort_desired(desired)?))) {
-            Ok(planned) => planned,
-            Err(error) => {
-                run.report.error = Some(error.to_string());
-                return run.report;
-            }
+    let (planned, order) = match plan_filtered(desired, state, provider, only_kinds).and_then(|p| {
+        let order = if only_kinds.is_some() {
+            graph::sort_desired_with_state(desired, state)?
+        } else {
+            graph::sort_desired(desired)?
         };
+        Ok((p, order))
+    }) {
+        Ok(planned) => planned,
+        Err(error) => {
+            run.report.error = Some(error.to_string());
+            return run.report;
+        }
+    };
     let intended: HashMap<&str, ActionKind> = planned
         .actions
         .iter()
@@ -446,7 +465,10 @@ pub async fn apply(
 
     let keep: HashSet<&str> = desired.iter().map(|spec| spec.id.as_str()).collect();
     let blocked: HashSet<String> = failed.iter().map(|id| (*id).to_owned()).collect();
-    run_deletes(&snapshot, state, &keep, blocked, provider, &mut run).await;
+    run_deletes(
+        &snapshot, state, &keep, blocked, only_kinds, provider, &mut run,
+    )
+    .await;
     run.report
 }
 
@@ -464,6 +486,7 @@ pub async fn destroy(
         state,
         &HashSet::new(),
         HashSet::new(),
+        None,
         provider,
         &mut run,
     )
@@ -479,11 +502,15 @@ async fn run_deletes(
     state: &mut Vec<ResourceState>,
     keep: &HashSet<&str>,
     mut blocked: HashSet<String>,
+    only_kinds: Option<&HashSet<&str>>,
     provider: &dyn Provider,
     run: &mut Run<'_>,
 ) {
     let before = index_by_id(snapshot);
-    for index in delete_order(snapshot, |entry| !keep.contains(entry.id.as_str())) {
+    for index in delete_order(snapshot, |entry| {
+        !keep.contains(entry.id.as_str())
+            && only_kinds.is_none_or(|allowed| allowed.contains(entry.kind.as_str()))
+    }) {
         let Some(current) = find(state, &snapshot[index].id).cloned() else {
             continue;
         };

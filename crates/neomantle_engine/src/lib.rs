@@ -20,10 +20,10 @@ mod report;
 pub mod state;
 mod sync;
 
-pub use apply::{apply, destroy};
+pub use apply::{apply, apply_filtered, destroy};
 pub use error::{EngineError, MissingDependency};
 pub use observer::{ApplyObserver, NoopObserver, OperationEvent, RecordedEvent, RecordingObserver};
-pub use plan::{plan, ActionKind, FieldChange, Plan, PlanCounts, PlannedAction};
+pub use plan::{plan, plan_filtered, ActionKind, FieldChange, Plan, PlanCounts, PlannedAction};
 pub use report::{ApplyReport, Operation, ReportCounts, ResourceReport, ResourceResult};
 pub use state::{
     EnvironmentState, LocalBackend, S3Backend, S3Config, S3Credentials, SessionObserver,

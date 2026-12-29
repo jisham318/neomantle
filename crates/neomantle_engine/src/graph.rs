@@ -1,7 +1,7 @@
 //! Graph validation and ordering. Pure functions over indices; no provider, no I/O.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, BinaryHeap, HashMap};
+use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
 
 use neomantle_core::{ResourceSpec, ResourceState};
 
@@ -82,6 +82,23 @@ fn find_cycle(deps: &[Vec<usize>], leftover: &[usize]) -> Vec<usize> {
 /// Validates the desired graph (unique ids, every `dependsOn` / `orderAfter` target exists, no
 /// cycles) and returns the indices of `desired` in execution order.
 pub(crate) fn sort_desired(desired: &[ResourceSpec]) -> Result<Vec<usize>, EngineError> {
+    sort_desired_inner(desired, None)
+}
+
+/// Like [`sort_desired`], for a filtered (`--only`) run: a `dependsOn` target may be satisfied by
+/// an entry already present in `state`, and an `orderAfter` target outside `desired` is ignored.
+pub(crate) fn sort_desired_with_state(
+    desired: &[ResourceSpec],
+    state: &[ResourceState],
+) -> Result<Vec<usize>, EngineError> {
+    let external: HashSet<&str> = state.iter().map(|entry| entry.id.as_str()).collect();
+    sort_desired_inner(desired, Some(&external))
+}
+
+fn sort_desired_inner(
+    desired: &[ResourceSpec],
+    external_state: Option<&HashSet<&str>>,
+) -> Result<Vec<usize>, EngineError> {
     let mut index: HashMap<&str, usize> = HashMap::with_capacity(desired.len());
     let mut duplicates: Vec<String> = Vec::new();
     for (i, spec) in desired.iter().enumerate() {
@@ -97,20 +114,26 @@ pub(crate) fn sort_desired(desired: &[ResourceSpec]) -> Result<Vec<usize>, Engin
     let mut deps: Vec<Vec<usize>> = Vec::with_capacity(desired.len());
     for spec in desired {
         let mut node_deps = Vec::new();
-        let relations = [
-            ("dependsOn", &spec.depends_on),
-            ("orderAfter", &spec.order_after),
-        ];
-        for (relation, targets) in relations {
-            for target in targets {
-                match index.get(target.as_str()) {
-                    Some(&i) => node_deps.push(i),
-                    None => missing.push(MissingDependency {
-                        id: spec.id.clone(),
-                        missing: target.clone(),
-                        relation,
-                    }),
-                }
+        for target in &spec.depends_on {
+            match index.get(target.as_str()) {
+                Some(&i) => node_deps.push(i),
+                None if external_state.is_some_and(|ext| ext.contains(target.as_str())) => {}
+                None => missing.push(MissingDependency {
+                    id: spec.id.clone(),
+                    missing: target.clone(),
+                    relation: "dependsOn",
+                }),
+            }
+        }
+        for target in &spec.order_after {
+            match index.get(target.as_str()) {
+                Some(&i) => node_deps.push(i),
+                None if external_state.is_some() => {}
+                None => missing.push(MissingDependency {
+                    id: spec.id.clone(),
+                    missing: target.clone(),
+                    relation: "orderAfter",
+                }),
             }
         }
         deps.push(node_deps);
